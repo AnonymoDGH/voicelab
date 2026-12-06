@@ -5,8 +5,8 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use voicelab_core::dsp::stream_resample::StreamResampler;
-use voicelab_core::engine::vc::{BLOCK, SAMPLE_RATE};
+use voicelab_core::engine::bench::{BenchStat, Verdict, bench_variant, synthetic_speechlike};
+use voicelab_core::engine::vc::SAMPLE_RATE;
 use voicelab_core::engine::{Bwe, bwe};
 use voicelab_core::voice::{self, Voice};
 use voicelab_core::{ModelDir, SpeakerEncoder, StreamingVc, Variant, audio_file, paths};
@@ -77,6 +77,15 @@ enum Cmd {
         seconds: f32,
         #[arg(long, default_value_t = 1)]
         threads: usize,
+    },
+    /// Configuración automática: analiza tu PC, mide qué modo aguanta y da consejos
+    Setup {
+        /// Segundos de audio por prueba de velocidad
+        #[arg(long, default_value_t = 4.0)]
+        seconds: f32,
+        /// Calibra también el micrófono (segundos de silencio y de voz; 0 = omitir)
+        #[arg(long, default_value_t = 0.0)]
+        mic: f32,
     },
     /// Crea una voz nueva a partir de 5-20 s de audio limpio de una persona
     CloneVoice {
@@ -167,6 +176,7 @@ fn main() -> Result<()> {
             );
         }
         Cmd::Bench { input, seconds, threads } => bench(&models()?, input.as_deref(), seconds, threads)?,
+        Cmd::Setup { seconds, mic } => auto_setup(&models()?, seconds, mic)?,
         Cmd::CloneVoice { reference, name, description, out } => {
             let models = models()?;
             let mut v = clone_voice(&models, &reference, &name)?;
@@ -277,86 +287,97 @@ fn bench(models: &ModelDir, input: Option<&Path>, seconds: f32, threads: usize) 
         Some(p) => audio_file::read_mono_at(p, SAMPLE_RATE)?,
         None => synthetic_speechlike((seconds * SAMPLE_RATE as f32) as usize),
     };
-    if wav.len() < BLOCK * 4 {
-        bail!("el audio de prueba es demasiado corto");
-    }
-    let ms = |samples: usize| samples as f32 * 1000.0 / SAMPLE_RATE as f32;
-    println!("{threads} hilo(s), {:.1} s de audio", ms(wav.len()) / 1000.0);
+    println!("{threads} hilo(s), {:.1} s de audio", wav.len() as f32 / SAMPLE_RATE as f32);
     for variant in [Variant::Quality, Variant::LowLatency, Variant::Ultra] {
         if !models.supports(variant) {
             continue;
         }
-        let mut vc = StreamingVc::new(models, variant, threads)?;
-        vc.set_speaker(&[0.05f32; voicelab_core::engine::vc::SPK_DIM])?;
-        // Ultra: the 16 kHz output goes on through the resampler and the bandwidth extension.
-        let mut ultra = match variant.uses_bwe() {
-            true => Some((StreamResampler::new(SAMPLE_RATE, bwe::OUTPUT_RATE)?, Bwe::new(models, threads)?)),
-            false => None,
-        };
-        let block = vc.block_samples();
-        let (mut x48, mut y48) = (Vec::new(), Vec::new());
-        let mut step = |vc: &mut StreamingVc, chunk: &[f32]| -> Result<()> {
-            let out = vc.process(chunk)?;
-            if let Some((up, bwe)) = &mut ultra {
-                x48.clear();
-                up.push(&out, &mut x48);
-                y48.clear();
-                bwe.process(&x48, &mut y48)?;
-            }
-            Ok(())
-        };
-        for chunk in wav.chunks(block).take(4) {
-            step(&mut vc, chunk)?; // calentamiento
-        }
-        vc.reset();
-        let mut times: Vec<f32> = wav
-            .chunks_exact(block)
-            .map(|chunk| {
-                let t0 = Instant::now();
-                step(&mut vc, chunk).map(|_| t0.elapsed().as_secs_f32() * 1000.0)
-            })
-            .collect::<Result<_>>()?;
-        let total: f32 = times.iter().sum();
-        times.sort_by(f32::total_cmp);
-        let pct = |p: f32| times[((times.len() - 1) as f32 * p) as usize];
-        let budget = ms(block);
-        let rtf = total / (times.len() as f32 * budget);
-        let verdict = if pct(0.99) < budget * 0.7 {
-            "OK, tiempo real con margen"
-        } else if pct(0.99) < budget {
-            "justo"
-        } else {
-            "NO llega a tiempo real"
-        };
-        println!(
-            "{:<6} bloque {:>3.0} ms | RTF {rtf:.3} | p50 {:.1} ms, p99 {:.1} ms | latencia del modelo ~{:.0} ms + proceso p99 | {verdict}",
-            variant.key(),
-            budget,
-            pct(0.5),
-            pct(0.99),
-            ms(vc.algorithmic_latency_samples())
-                + ultra.as_ref().map_or(0.0, |(_, b)| b.latency_samples() as f32 * 1000.0 / bwe::OUTPUT_RATE as f32),
-        );
+        println!("{}", describe(&bench_variant(models, variant, threads, &wav)?));
     }
     Ok(())
 }
 
-/// Deterministic voice-like test signal (harmonics with a wandering pitch + noise bursts).
-fn synthetic_speechlike(n: usize) -> Vec<f32> {
-    let mut phase = 0.0f32;
-    let mut seed = 0x2545F491u32;
-    (0..n)
-        .map(|i| {
-            let t = i as f32 / SAMPLE_RATE as f32;
-            let f0 = 140.0 + 40.0 * (t * 1.7).sin();
-            phase += 2.0 * std::f32::consts::PI * f0 / SAMPLE_RATE as f32;
-            let voiced: f32 = (1..8).map(|h| (phase * h as f32).sin() / h as f32).sum();
-            seed ^= seed << 13;
-            seed ^= seed >> 17;
-            seed ^= seed << 5;
-            let noise = (seed as f32 / u32::MAX as f32) * 2.0 - 1.0;
-            let env = 0.5 + 0.5 * (t * 3.0).sin();
-            0.15 * env * voiced + 0.01 * noise
-        })
-        .collect()
+fn describe(b: &BenchStat) -> String {
+    let verdict = match b.verdict {
+        Verdict::Comfortable => "OK, tiempo real con margen",
+        Verdict::Tight => "justo",
+        Verdict::TooSlow => "NO llega a tiempo real",
+    };
+    format!(
+        "{:<6} {} hilo(s) | bloque {:>3.0} ms | RTF {:.3} | p50 {:.1} ms, p99 {:.1} ms | latencia del modelo ~{:.0} ms + proceso p99 | {verdict}",
+        b.variant.key(),
+        b.threads,
+        b.block_ms,
+        b.rtf,
+        b.p50_ms,
+        b.p99_ms,
+        b.latency_ms,
+    )
+}
+
+/// What the app's automatic setup finds on this PC, in the terminal.
+fn auto_setup(models: &ModelDir, seconds: f32, mic_seconds: f32) -> Result<()> {
+    use voicelab_core::audio::{Direction, devices};
+    use voicelab_core::setup::{self, Hardware, Priority, TipContext, TipLevel};
+    let hw = Hardware::detect();
+    println!(
+        "Tu PC: {} · {} núcleos ({} hilos) · {:.1} GB de RAM",
+        hw.cpu, hw.physical_cores, hw.logical_cores, hw.ram_gb
+    );
+    let plan = setup::plan_devices(
+        &devices::list(Direction::Input),
+        &devices::list(Direction::Output),
+        devices::find_virtual_cable(),
+    );
+    let name = |d: &Option<devices::DeviceInfo>| d.as_ref().map_or("(ninguno)".to_string(), |d| d.name.clone());
+    println!(
+        "Micrófono: {}\nMicrófono virtual: {}\nTe escuchas por: {}",
+        name(&plan.input),
+        name(&plan.virtual_cable),
+        name(&plan.monitor)
+    );
+
+    let results = setup::benchmark(models, &hw, seconds, |label, f| eprint!("\r{:>3.0}%  {label:<40}", f * 100.0))?;
+    eprintln!();
+    for r in &results {
+        println!("  {}", describe(r));
+    }
+    let realism = setup::recommend(&results, Priority::Realism);
+    let speed = setup::recommend(&results, Priority::Speed);
+    let show = |b: &Option<BenchStat>| {
+        b.as_ref().map_or("ninguno".into(), |b| format!("{} con {} hilo(s)", b.variant.key(), b.threads))
+    };
+    println!("Recomendado · realismo: {} · rapidez: {}", show(&realism), show(&speed));
+
+    let mic = if mic_seconds > 0.0 {
+        eprintln!("Micrófono: silencio {mic_seconds:.0} s…");
+        let noise = setup::measure_mic(plan.input.as_ref().map(|d| d.id.as_str()), mic_seconds)?;
+        eprintln!("Ahora habla {mic_seconds:.0} s…");
+        let speech = setup::measure_mic(plan.input.as_ref().map(|d| d.id.as_str()), mic_seconds)?;
+        let m = setup::calibrate(noise, speech);
+        println!("Micrófono: {m:?}");
+        Some(m)
+    } else {
+        None
+    };
+    let chosen = realism.as_ref().map(|b| (b.variant, b.threads));
+    let tips = setup::tips(&TipContext {
+        hardware: &hw,
+        results: &results,
+        chosen,
+        input: plan.input.as_ref(),
+        monitor: plan.monitor.as_ref(),
+        virtual_cable: plan.virtual_cable.is_some(),
+        mic: mic.as_ref(),
+    });
+    println!("\nConsejos:");
+    for t in tips {
+        let mark = match t.level {
+            TipLevel::Warn => "!",
+            TipLevel::Info => "·",
+            TipLevel::Ok => "✓",
+        };
+        println!(" {mark} {}: {}", t.title, t.body);
+    }
+    Ok(())
 }

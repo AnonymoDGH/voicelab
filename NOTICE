@@ -20,6 +20,7 @@ It builds on the following third-party work (details and licenses in THIRD_PARTY
   Copyright (c) 2023 Ye-Xin Lu.
 - RNNoise (Xiph.Org, Jean-Marc Valin) via the nnnoiseless Rust port — microphone noise
   suppression. BSD 3-Clause License.
+- sysinfo (Guillaume Gomez) — CPU and memory detection in the setup assistant. MIT License.
 - Notionists illustrations by Zoish — portraits of the built-in voices (fictional
   characters, generated with DiceBear). CC0 1.0 Universal (public domain dedication).
 - Geist and Geist Mono typefaces (Vercel). SIL Open Font License 1.1.

@@ -14,8 +14,11 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use voicelab_core::audio::devices::{self, DeviceInfo, Direction};
 use voicelab_core::audio::{Controls, LiveConfig, LiveEngine, LiveInfo, StatsSnapshot, VB_CABLE_URL, record};
+use voicelab_core::engine::bench::BenchStat;
 use voicelab_core::engine::download;
 use voicelab_core::engine::vc::SAMPLE_RATE;
+use voicelab_core::setup::{self as auto, DevicePlan, Hardware, MicLevel, MicSuggestion, Priority, SetupReport, Tip};
+use voicelab_core::update::{self, UpdateInfo};
 use voicelab_core::voice::{self, Voice};
 use voicelab_core::{ModelDir, SpeakerEncoder, audio_file, paths};
 
@@ -30,6 +33,8 @@ struct Inner {
     settings: Settings,
     engine: Option<LiveEngine>,
     models: Option<ModelDir>,
+    /// What the last automatic setup found; the tips are built from it.
+    report: Option<SetupReport>,
 }
 
 pub struct AppState {
@@ -124,6 +129,8 @@ fn find_voice(id: &str) -> CmdResult<Voice> {
 
 #[derive(Serialize)]
 struct Overview {
+    /// This VoiceLab's version.
+    version: &'static str,
     models_ready: bool,
     models_dir: String,
     model_source: String,
@@ -141,6 +148,7 @@ struct Overview {
 fn overview(state: State<'_, AppState>) -> Overview {
     let inner = state.lock();
     Overview {
+        version: env!("CARGO_PKG_VERSION"),
         models_ready: inner.models.is_some(),
         models_dir: paths::models_dir().display().to_string(),
         model_source: download::source(),
@@ -411,6 +419,193 @@ async fn download_models(app: AppHandle) -> CmdResult<()> {
     .map_err(err)?
 }
 
+// ---- Updates --------------------------------------------------------------------------------
+
+/// A newer release, if there is one. Offline or GitHub down counts as "nothing new".
+#[tauri::command]
+async fn check_update() -> Option<UpdateInfo> {
+    tauri::async_runtime::spawn_blocking(|| update::check(env!("CARGO_PKG_VERSION")).ok().flatten())
+        .await
+        .ok()
+        .flatten()
+}
+
+#[derive(Clone, Serialize)]
+struct UpdateProgress {
+    done: u64,
+    total: u64,
+}
+
+/// Downloads the newest installer and hands over to it: it updates the existing installation in
+/// place with just a progress bar and starts VoiceLab again. Voices, settings and models are kept.
+#[tauri::command]
+async fn install_update(app: AppHandle) -> CmdResult<()> {
+    let handle = app.clone();
+    let installer = tauri::async_runtime::spawn_blocking(move || {
+        // Ask again instead of trusting what the UI remembers: the installer must come from here.
+        let info = update::check(env!("CARGO_PKG_VERSION"))
+            .map_err(|e| format!("{e:#}"))?
+            .ok_or("ya tienes la última versión")?;
+        let mut last = 0u64;
+        update::download_installer(&info, &std::env::temp_dir().join("voicelab-update"), |done, total| {
+            if done - last >= 1 << 20 || done == total {
+                last = done;
+                let _ = handle.emit("update-progress", UpdateProgress { done, total });
+            }
+        })
+        .map_err(|e| format!("{e:#}"))
+    })
+    .await
+    .map_err(err)??;
+    launch_installer(&app, &installer)
+}
+
+#[cfg(windows)]
+fn launch_installer(app: &AppHandle, installer: &Path) -> CmdResult<()> {
+    // /P: only a progress bar, /UPDATE: keep shortcuts and the install folder, /R: start VoiceLab after.
+    std::process::Command::new(installer).args(["/P", "/UPDATE", "/R"]).spawn().map_err(err)?;
+    let engine = app.state::<AppState>().lock().engine.take();
+    drop(engine); // free the audio devices before the installer replaces the files
+    app.exit(0);
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn launch_installer(_app: &AppHandle, _installer: &Path) -> CmdResult<()> {
+    Err("La actualización automática solo existe en Windows: descarga el instalador desde la página de la versión."
+        .into())
+}
+
+// ---- Automatic setup ------------------------------------------------------------------------
+
+fn report_path() -> PathBuf {
+    paths::data_dir().join("setup.json")
+}
+
+fn load_report() -> Option<SetupReport> {
+    std::fs::read_to_string(report_path()).ok().and_then(|t| serde_json::from_str(&t).ok())
+}
+
+fn save_report(report: &SetupReport) {
+    let path = report_path();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(report) {
+        let _ = std::fs::write(path, text);
+    }
+}
+
+fn hardware() -> &'static Hardware {
+    static HARDWARE: std::sync::OnceLock<Hardware> = std::sync::OnceLock::new();
+    HARDWARE.get_or_init(Hardware::detect)
+}
+
+#[derive(Serialize)]
+struct SetupProbe {
+    hardware: Hardware,
+    devices: DevicePlan,
+    models_ready: bool,
+    report: Option<SetupReport>,
+    tips: Vec<Tip>,
+}
+
+fn probe(state: &AppState) -> SetupProbe {
+    let inputs = devices::list(Direction::Input);
+    let outputs = devices::list(Direction::Output);
+    let plan = auto::plan_devices(&inputs, &outputs, devices::find_virtual_cable());
+    let inner = state.lock();
+    let hw = hardware();
+    let (results, mic) = inner.report.as_ref().map_or((&[][..], None), |r| (&r.results[..], r.mic.as_ref()));
+    // The microphone in use: the one chosen in Settings, else what the setup would pick.
+    let input =
+        inner.settings.input.as_ref().and_then(|id| inputs.iter().find(|d| &d.id == id)).or(plan.input.as_ref());
+    let tips = auto::tips(&auto::TipContext {
+        hardware: hw,
+        results,
+        chosen: Some((inner.settings.variant, inner.settings.threads)),
+        input,
+        monitor: plan.monitor.as_ref(),
+        virtual_cable: plan.virtual_cable.is_some(),
+        mic,
+    });
+    SetupProbe {
+        hardware: hw.clone(),
+        devices: plan,
+        models_ready: inner.models.is_some(),
+        report: inner.report.clone(),
+        tips,
+    }
+}
+
+/// Looks at this PC: hardware, the devices the setup would pick, and the tips so far.
+#[tauri::command]
+async fn setup_probe(app: AppHandle) -> CmdResult<SetupProbe> {
+    tauri::async_runtime::spawn_blocking(move || probe(&app.state::<AppState>())).await.map_err(err)
+}
+
+#[derive(Clone, Serialize)]
+struct SetupProgress {
+    label: String,
+    fraction: f32,
+}
+
+#[derive(Serialize)]
+struct BenchOutcome {
+    results: Vec<BenchStat>,
+    /// The best test of each mode.
+    best: Vec<BenchStat>,
+    realism: Option<BenchStat>,
+    speed: Option<BenchStat>,
+}
+
+/// Times each mode on this CPU with the real models (a few seconds). Stops the engine first:
+/// the test needs the cores to itself.
+#[tauri::command]
+async fn setup_benchmark(app: AppHandle) -> CmdResult<BenchOutcome> {
+    let models = models_of(&app)?;
+    let engine = app.state::<AppState>().lock().engine.take();
+    drop(engine);
+    tauri::async_runtime::spawn_blocking(move || {
+        let results = auto::benchmark(&models, hardware(), 4.0, |label, fraction| {
+            let _ = app.emit("setup-progress", SetupProgress { label: label.into(), fraction });
+        })
+        .map_err(|e| format!("{e:#}"))?;
+        Ok(BenchOutcome {
+            best: auto::best_per_mode(&results),
+            realism: auto::recommend(&results, Priority::Realism),
+            speed: auto::recommend(&results, Priority::Speed),
+            results,
+        })
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Listens to the microphone for `seconds` and reports its levels.
+#[tauri::command]
+async fn setup_measure_mic(input: Option<String>, seconds: f32) -> CmdResult<MicLevel> {
+    tauri::async_runtime::spawn_blocking(move || {
+        auto::measure_mic(input.as_deref(), seconds).map_err(|e| format!("{e:#}"))
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+fn setup_calibrate(noise: MicLevel, speech: MicLevel) -> MicSuggestion {
+    auto::calibrate(noise, speech)
+}
+
+/// Applies the settings the setup chose, keeps its findings and returns the tips for them.
+#[tauri::command]
+async fn setup_finish(app: AppHandle, settings: Settings, report: SetupReport) -> CmdResult<Vec<Tip>> {
+    update_settings(app.clone(), settings).await?;
+    save_report(&report);
+    app.state::<AppState>().lock().report = Some(report);
+    tauri::async_runtime::spawn_blocking(move || probe(&app.state::<AppState>()).tips).await.map_err(err)
+}
+
 fn register_hotkeys(app: &AppHandle, settings: &Settings) {
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
@@ -443,7 +638,10 @@ pub fn run() {
     let controls = Arc::new(Controls::default());
     apply_controls(&controls, &settings);
     let hotkey_settings = settings.clone();
-    let state = AppState { inner: Mutex::new(Inner { settings, engine: None, models: open_models() }), controls };
+    let state = AppState {
+        inner: Mutex::new(Inner { settings, engine: None, models: open_models(), report: load_report() }),
+        controls,
+    };
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -468,6 +666,13 @@ pub fn run() {
             set_voice_portrait,
             clear_voice_portrait,
             download_models,
+            setup_probe,
+            setup_benchmark,
+            setup_measure_mic,
+            setup_calibrate,
+            setup_finish,
+            check_update,
+            install_update,
         ])
         .run(tauri::generate_context!())
         .expect("error al iniciar VoiceLab");

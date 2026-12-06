@@ -33,6 +33,9 @@ abierta a Voicemod, en español y sin enviar nada a internet.
 - **Voces clonadas, no filtros.** No es un pitch-shift con efectos: una red neuronal reconstruye tu
   voz con el timbre de otra persona y conserva lo que dices y cómo lo dices.
 - **Clona cualquier voz con 10–20 segundos.** Desde un archivo o grabándote. No hay que entrenar nada.
+- **Se configura solo.** La primera vez mira tu PC, baja los modelos, busca tu micrófono y VB-Cable,
+  **mide qué modo aguanta tu procesador** (Ultra, Calidad o Rápido), calibra el volumen, la puerta
+  de ruido y la reducción de ruido a tu habitación, y te da consejos para tu equipo.
 - **Funciona en un i5 sin GPU.** Usa un solo hilo de CPU; hay margen de sobra para jugar o emitir.
 - **Modo Ultra a 48 kHz.** Más pasos del modelo y una segunda red que reconstruye los agudos que
   faltan (de 16 a 48 kHz): sibilantes y aire, lo más parecido a una voz real.
@@ -61,11 +64,40 @@ Una misma frase en español, convertida por el motor de VoiceLab (archivos de 12
 
 1. Instala [VB-Cable](https://vb-audio.com/Cable/) (gratis) y reinicia Windows.
 2. Descarga el instalador de la [última versión](https://github.com/AnonymoDGH/voicelab/releases/latest)
-   y ábrelo. La primera vez descarga los modelos de IA (~800 MB, una sola vez).
+   y ábrelo. El **asistente de configuración** arranca solo (ver abajo).
 3. Elige una voz, o clona la tuya en **Clonar**, y pulsa **EN VIVO**.
 4. En Discord, OBS o tu juego elige **CABLE Output** como micrófono.
 
 Para oírte mientras hablas, activa **Escucharme** con auriculares.
+
+**Actualizar.** Si ya tienes VoiceLab, la app avisa de las versiones nuevas y **Actualizar** descarga
+el instalador (verifica su SHA-256), lo ejecuta con una barra de progreso y la reabre. Ejecutar el
+instalador a mano también detecta la instalación existente y la reemplaza. Tus voces, ajustes y
+modelos viven en `%APPDATA%\VoiceLab`, así que se conservan.
+
+### Configuración automática
+
+<p align="center">
+  <img src="docs/images/setup.webp" alt="Asistente de configuración: prueba de velocidad con Ultra recomendado, Calidad y Rápido con su carga medida" width="86%">
+</p>
+
+El asistente se abre la primera vez y cuando quieras desde **Ajustes → Configurar automáticamente**:
+
+1. **Tu equipo.** Detecta procesador, núcleos y memoria, y descarga los modelos (~800 MB, una vez).
+2. **Audio.** Elige tu micrófono (evita los de Bluetooth y los bucles como «CABLE Output») y
+   comprueba que VB-Cable está instalado.
+3. **Tu micrófono.** Dos mediciones de unos segundos, silencio y voz. Solo se mide el nivel, no se
+   guarda audio. Con ellas ajusta la ganancia, el umbral de la puerta de ruido y si hace falta
+   reducir ruido.
+4. **Velocidad.** Prueba cada modo con los modelos reales en tu CPU y mide cuánto tarda el paso
+   más lento de cada bloque de audio. Recomienda el más realista (Ultra) o el más rápido que
+   aguante **con margen** (por debajo del 60 % del tiempo del bloque, para que el juego o la
+   llamada sigan fluidos) y, si hace falta, cuántos hilos usar. Puedes elegir otro.
+5. **Listo.** Aplica todo y muestra consejos para tu PC: plan de energía del portátil, micrófono
+   Bluetooth, poca memoria, qué desactivar en Discord, cómo arreglar un micrófono mudo, etc.
+   Los consejos siguen en Ajustes.
+
+Sin interfaz: `voicelab setup` hace lo mismo en la terminal (`--mic 3` calibra también el micrófono).
 
 ## Temas
 
@@ -162,6 +194,7 @@ flowchart LR
 voicelab download-models                          # modelos de IA (~800 MB, una vez)
 voicelab devices                                  # micrófonos y salidas (marca VB-Cable)
 voicelab bench                                    # ¿llega tu CPU a tiempo real?
+voicelab setup                                    # configuración automática: modo recomendado y consejos
 voicelab run --voice carlos                       # micrófono -> voz IA -> VB-Cable
 voicelab run --voice carlos --monitor "Auriculares"
 voicelab convert entrada.wav salida.wav --voice lucia

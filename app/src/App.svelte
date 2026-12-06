@@ -1,10 +1,21 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { api as apiPromise, type Api, type LiveInfo, type LiveStatus, type Overview, type Settings, type VoiceInfo } from "./lib/api";
+  import {
+    api as apiPromise,
+    type Api,
+    type DownloadProgress,
+    type LiveInfo,
+    type LiveStatus,
+    type Overview,
+    type Settings,
+    type UpdateInfo,
+    type VoiceInfo,
+  } from "./lib/api";
   import Clone from "./lib/Clone.svelte";
   import Deck from "./lib/Deck.svelte";
   import Icon from "./lib/Icon.svelte";
   import SettingsView from "./lib/SettingsView.svelte";
+  import Setup from "./lib/Setup.svelte";
   import StatusBar from "./lib/StatusBar.svelte";
   import Voices from "./lib/Voices.svelte";
   import { portraitFromFile } from "./lib/portrait";
@@ -18,6 +29,10 @@
   let info = $state<LiveInfo | null>(null);
   let view = $state<View>("voices");
   let starting = $state(false);
+  let setupOpen = $state(false);
+  let update = $state<UpdateInfo | null>(null);
+  let updating = $state<DownloadProgress | null>(null);
+  let updateChecked = $state(false);
   let toast = $state<{ text: string; bad: boolean } | null>(null);
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -50,7 +65,9 @@
       api = await apiPromise;
       await refresh();
       applyTheme(ov!.settings.theme);
-      if (!ov!.models_ready) view = "settings";
+      setupOpen = !ov!.settings.setup_done; // first run: configure everything automatically
+      if (!ov!.models_ready && !setupOpen) view = "settings";
+      void checkUpdate(false);
       const offEnabled = await api.onEnabledChanged(() => poll());
       const offVoice = await api.onVoiceChanged((id) => {
         ov!.settings.voice = id;
@@ -127,6 +144,37 @@
     }
   }
 
+  /** Looks for a newer release. Quiet at start-up; with `manual`, says when there is none. */
+  async function checkUpdate(manual: boolean) {
+    update = await api!.checkUpdate();
+    updateChecked = true;
+    if (manual && !update) notify("Ya tienes la última versión");
+  }
+
+  async function installUpdate() {
+    if (!api || updating) return;
+    updating = { done: 0, total: update?.size ?? 1, file: "" };
+    try {
+      await api.installUpdate((p) => (updating = p)); // on success VoiceLab closes and the installer takes over
+    } catch (e) {
+      notify(String(e instanceof Error ? e.message : e), true);
+    } finally {
+      updating = null;
+    }
+  }
+
+  async function closeSetup(applied: boolean) {
+    setupOpen = false;
+    await refresh(); // the setup may have downloaded the models
+    if (applied) {
+      view = "voices";
+      notify("Todo configurado. Elige una voz y pulsa el botón de encendido.");
+    } else {
+      await saveSettings({ ...ov!.settings, setup_done: true });
+      if (!ov!.models_ready) view = "settings";
+    }
+  }
+
   async function saveSettings(s: Settings) {
     await api!.updateSettings(s);
     ov!.settings = s;
@@ -165,7 +213,9 @@
   ];
 </script>
 
-{#if api && ov}
+{#if api && ov && setupOpen}
+  <Setup {api} overview={ov} onClose={closeSetup} />
+{:else if api && ov}
   <div class="shell">
     <header class="top">
       <div class="brand">
@@ -200,6 +250,20 @@
       />
 
       <main>
+        {#if update}
+          <div class="banner news">
+            <Icon name="download" size={15} />
+            <span>
+              {#if updating}
+                Actualizando a la {update.version}… {Math.round((100 * updating.done) / Math.max(updating.total, 1))} %. VoiceLab se reiniciará solo.
+              {:else}
+                Hay una versión nueva: <b>VoiceLab {update.version}</b>. Se actualiza sobre la que tienes y conserva tus voces y ajustes.
+              {/if}
+            </span>
+            <button onclick={() => api!.openUrl(update!.page_url)}>Novedades</button>
+            <button class="signal" disabled={!!updating} onclick={installUpdate}>{updating ? "Descargando…" : "Actualizar"}</button>
+          </div>
+        {/if}
         {#if !ov.models_ready && view !== "settings"}
           <div class="banner">
             <Icon name="download" size={15} />
@@ -227,7 +291,18 @@
         {:else if view === "clone"}
           <Clone {api} modelsReady={ov.models_ready} onCreated={voiceCreated} />
         {:else}
-          <SettingsView {api} overview={ov} onSave={saveSettings} onModelsReady={() => refresh().then(() => notify("Modelos listos"))} />
+          <SettingsView
+            {api}
+            overview={ov}
+            onSave={saveSettings}
+            onModelsReady={() => refresh().then(() => notify("Modelos listos"))}
+            onSetup={() => (setupOpen = true)}
+            {update}
+            {updating}
+            {updateChecked}
+            onCheckUpdate={() => checkUpdate(true)}
+            onInstallUpdate={installUpdate}
+          />
         {/if}
       </main>
     </div>
@@ -339,6 +414,9 @@
     margin-left: auto;
     padding: 5px 12px;
     white-space: nowrap;
+  }
+  .banner.news button + button {
+    margin-left: 0;
   }
   .toast {
     position: fixed;

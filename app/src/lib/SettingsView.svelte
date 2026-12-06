@@ -1,19 +1,44 @@
 <script lang="ts">
-  import type { Api, DownloadProgress, Overview, Settings } from "./api";
+  import { onMount } from "svelte";
+  import type { Api, DownloadProgress, Overview, Settings, SetupProbe, UpdateInfo } from "./api";
   import { THEMES, applyTheme } from "../theme";
   import Icon from "./Icon.svelte";
+  import Tips from "./Tips.svelte";
 
   let {
     api,
     overview,
     onSave,
     onModelsReady,
+    onSetup,
+    update,
+    updating,
+    updateChecked,
+    onCheckUpdate,
+    onInstallUpdate,
   }: {
     api: Api;
     overview: Overview;
     onSave: (s: Settings) => Promise<void>;
     onModelsReady: () => void;
+    /** Open the automatic setup. */
+    onSetup: () => void;
+    update: UpdateInfo | null;
+    updating: DownloadProgress | null;
+    /** A check already ran, so "no update" means up to date. */
+    updateChecked: boolean;
+    onCheckUpdate: () => Promise<void>;
+    onInstallUpdate: () => Promise<void>;
   } = $props();
+  let checkingUpdate = $state(false);
+  async function checkUpdate() {
+    checkingUpdate = true;
+    try {
+      await onCheckUpdate();
+    } finally {
+      checkingUpdate = false;
+    }
+  }
 
   // Local editable copy; saved on each change.
   // svelte-ignore state_referenced_locally
@@ -21,6 +46,10 @@
   let saveError = $state<string | null>(null);
   let progress = $state<DownloadProgress | null>(null);
   let downloadError = $state<string | null>(null);
+  let probe = $state<SetupProbe | null>(null);
+  onMount(() => {
+    api.setupProbe().then((p) => (probe = p), () => {});
+  });
 
   const gateOn = $derived(s.gate_db > -100);
   const cable = $derived(overview.virtual_cable);
@@ -60,6 +89,26 @@
 
 <section class="page">
   <h1>Ajustes</h1>
+
+  <div class="section">
+    <div class="side">
+      <span class="label">Tu PC</span>
+      <p>El asistente mira tu procesador, elige el mejor modo, busca el micrófono y calibra el nivel por ti.</p>
+    </div>
+    <div class="fields">
+      {#if probe}
+        <div class="pc mono">
+          <span>{probe.hardware.cpu}</span>
+          <span>{probe.hardware.physical_cores} núcleos · {probe.hardware.logical_cores} hilos · {probe.hardware.ram_gb.toFixed(1)} GB</span>
+        </div>
+      {/if}
+      <button class="signal wand" onclick={onSetup}><Icon name="sparkles" size={15} /> {overview.settings.setup_done ? "Volver a configurar automáticamente" : "Configurar automáticamente"}</button>
+      {#if probe}
+        <span class="label tiplabel">Consejos para tu PC</span>
+        <Tips tips={probe.tips} />
+      {/if}
+    </div>
+  </div>
 
   <div class="section">
     <div class="side">
@@ -219,6 +268,28 @@
       {#if downloadError}
         <p class="error">{downloadError}</p>
         <p class="text2 small">También puedes copiarlos a mano en <span class="mono">{overview.models_dir}</span>.</p>
+      {/if}
+    </div>
+  </div>
+
+  <div class="section">
+    <div class="side">
+      <span class="label">Versión</span>
+      <p>Actualizar reemplaza la instalación que ya tienes: tus voces, ajustes y modelos se conservan.</p>
+    </div>
+    <div class="fields">
+      <div class="ver mono">VoiceLab {overview.version}</div>
+      {#if update}
+        <div class="note ok">
+          <Icon name="download" size={15} />
+          <span>Hay una versión nueva: <b>{update.version}</b> ({mb(update.size)} MB)</span>
+          <button class="signal" disabled={!!updating} onclick={onInstallUpdate}>{updating ? "Descargando…" : "Actualizar ahora"}</button>
+        </div>
+      {:else}
+        <div class="actions">
+          <button onclick={checkUpdate} disabled={checkingUpdate}>{checkingUpdate ? "Buscando…" : "Buscar actualizaciones"}</button>
+          {#if updateChecked && !checkingUpdate}<span class="text2 small">No hay versiones nuevas.</span>{/if}
+        </div>
       {/if}
     </div>
   </div>
@@ -417,6 +488,33 @@
     height: 100%;
     background: var(--signal);
     transition: width 0.2s;
+  }
+  .pc {
+    display: grid;
+    gap: 2px;
+    font-size: 12px;
+    color: var(--text-2);
+  }
+  .pc span:first-child {
+    color: var(--text);
+    font-weight: 500;
+  }
+  .wand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: fit-content;
+  }
+  .ver {
+    font-size: 13px;
+  }
+  .actions {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .tiplabel {
+    margin-top: 6px;
   }
   .dl {
     display: flex;
