@@ -70,6 +70,11 @@ Una misma frase en español, convertida por el motor de VoiceLab (archivos de 12
 
 Para oírte mientras hablas, activa **Escucharme** con auriculares.
 
+**Actualizar.** Si ya tienes VoiceLab, la app avisa de las versiones nuevas y **Actualizar** descarga
+el instalador (verifica su SHA-256), lo ejecuta con una barra de progreso y la reabre. Ejecutar el
+instalador a mano también detecta la instalación existente y la reemplaza. Tus voces, ajustes y
+modelos viven en `%APPDATA%\VoiceLab`, así que se conservan.
+
 ### Configuración automática
 
 <p align="center">

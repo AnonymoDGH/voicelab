@@ -1,6 +1,16 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { api as apiPromise, type Api, type LiveInfo, type LiveStatus, type Overview, type Settings, type VoiceInfo } from "./lib/api";
+  import {
+    api as apiPromise,
+    type Api,
+    type DownloadProgress,
+    type LiveInfo,
+    type LiveStatus,
+    type Overview,
+    type Settings,
+    type UpdateInfo,
+    type VoiceInfo,
+  } from "./lib/api";
   import Clone from "./lib/Clone.svelte";
   import Deck from "./lib/Deck.svelte";
   import Icon from "./lib/Icon.svelte";
@@ -20,6 +30,9 @@
   let view = $state<View>("voices");
   let starting = $state(false);
   let setupOpen = $state(false);
+  let update = $state<UpdateInfo | null>(null);
+  let updating = $state<DownloadProgress | null>(null);
+  let updateChecked = $state(false);
   let toast = $state<{ text: string; bad: boolean } | null>(null);
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -54,6 +67,7 @@
       applyTheme(ov!.settings.theme);
       setupOpen = !ov!.settings.setup_done; // first run: configure everything automatically
       if (!ov!.models_ready && !setupOpen) view = "settings";
+      void checkUpdate(false);
       const offEnabled = await api.onEnabledChanged(() => poll());
       const offVoice = await api.onVoiceChanged((id) => {
         ov!.settings.voice = id;
@@ -127,6 +141,25 @@
       await refresh();
     } catch (e) {
       notify(e instanceof Error ? e.message : String(e), true);
+    }
+  }
+
+  /** Looks for a newer release. Quiet at start-up; with `manual`, says when there is none. */
+  async function checkUpdate(manual: boolean) {
+    update = await api!.checkUpdate();
+    updateChecked = true;
+    if (manual && !update) notify("Ya tienes la última versión");
+  }
+
+  async function installUpdate() {
+    if (!api || updating) return;
+    updating = { done: 0, total: update?.size ?? 1, file: "" };
+    try {
+      await api.installUpdate((p) => (updating = p)); // on success VoiceLab closes and the installer takes over
+    } catch (e) {
+      notify(String(e instanceof Error ? e.message : e), true);
+    } finally {
+      updating = null;
     }
   }
 
@@ -217,6 +250,20 @@
       />
 
       <main>
+        {#if update}
+          <div class="banner news">
+            <Icon name="download" size={15} />
+            <span>
+              {#if updating}
+                Actualizando a la {update.version}… {Math.round((100 * updating.done) / Math.max(updating.total, 1))} %. VoiceLab se reiniciará solo.
+              {:else}
+                Hay una versión nueva: <b>VoiceLab {update.version}</b>. Se actualiza sobre la que tienes y conserva tus voces y ajustes.
+              {/if}
+            </span>
+            <button onclick={() => api!.openUrl(update!.page_url)}>Novedades</button>
+            <button class="signal" disabled={!!updating} onclick={installUpdate}>{updating ? "Descargando…" : "Actualizar"}</button>
+          </div>
+        {/if}
         {#if !ov.models_ready && view !== "settings"}
           <div class="banner">
             <Icon name="download" size={15} />
@@ -250,6 +297,11 @@
             onSave={saveSettings}
             onModelsReady={() => refresh().then(() => notify("Modelos listos"))}
             onSetup={() => (setupOpen = true)}
+            {update}
+            {updating}
+            {updateChecked}
+            onCheckUpdate={() => checkUpdate(true)}
+            onInstallUpdate={installUpdate}
           />
         {/if}
       </main>
@@ -362,6 +414,9 @@
     margin-left: auto;
     padding: 5px 12px;
     white-space: nowrap;
+  }
+  .banner.news button + button {
+    margin-left: 0;
   }
   .toast {
     position: fixed;

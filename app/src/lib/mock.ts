@@ -10,6 +10,7 @@ import type {
   Settings,
   SetupProbe,
   Tip,
+  UpdateInfo,
   Variant,
   VoiceInfo,
 } from "./api";
@@ -149,6 +150,7 @@ export function mockApi(): Api {
   const t0 = performance.now();
 
   const overview = (): Overview => ({
+    version: "0.2.0",
     models_ready: modelsReady,
     models_dir: "C:\\Users\\tu\\AppData\\Roaming\\VoiceLab\\models",
     model_source: "https://github.com/AnonymoDGH/voicelab/releases/download/v0.1.0/",
@@ -315,6 +317,19 @@ export function mockApi(): Api {
     async setupFinish(s) {
       Object.assign(settings, s);
       return (await this.setupProbe()).tips;
+    },
+    async checkUpdate(): Promise<UpdateInfo | null> {
+      await wait(300);
+      // ?update shows the banner a new release would bring
+      return params.has("update") ? { version: "0.2.1", page_url: "https://github.com/AnonymoDGH/voicelab/releases/tag/v0.2.1", size: 9_437_184 } : null;
+    },
+    async installUpdate(onProgress) {
+      for (let done = 0; done <= 9_437_184; done += 1_048_576) {
+        onProgress({ done, total: 9_437_184, file: "" });
+        await wait(params.has("fast") ? 5 : 150);
+      }
+      await wait(1500);
+      throw new Error("En el navegador no hay instalador: es solo una vista previa.");
     },
     pickAudioFile: async () => "C:\\Users\\tu\\Música\\mi_referencia.wav",
     openUrl: async (url) => void window.open(url, "_blank"),

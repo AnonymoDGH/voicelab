@@ -6,8 +6,10 @@ Cambiador de voz con IA en tiempo real, solo con la CPU.
 2. Descarga **`VoiceLab_*_x64-setup.exe`** de abajo y ejecútalo.
    Windows puede avisar con SmartScreen porque el instalador aún no está firmado:
    pulsa *Más información → Ejecutar de todas formas*.
-3. Abre VoiceLab: la primera vez descarga los modelos de IA (~800 MB) desde este mismo release.
-   Si vienes de la 0.1, solo baja lo nuevo (~90 MB).
+   **¿Ya tienes VoiceLab?** Dentro de la app, **Actualizar** hace todo solo; o ejecuta el
+   instalador encima: detecta la instalación y la actualiza sin tocar tus voces ni tus ajustes.
+3. Abre VoiceLab: la primera vez el asistente descarga los modelos de IA (~800 MB) desde este
+   mismo release, mide tu PC y calibra el micrófono. Al actualizar no se vuelve a bajar nada.
 4. Elige una voz, pulsa **EN VIVO** y en Discord/OBS elige **CABLE Output** como micrófono.
 
 ## Archivos
@@ -22,19 +24,16 @@ Con la línea de comandos: `voicelab download-models`, después `voicelab bench`
 
 ## Cambios en esta versión
 
-- **Modo Ultra (48 kHz).** El modelo da 4 pasos en vez de 2 y una segunda red (AP-BWE) reconstruye
-  los agudos de 8 a 24 kHz: sibilantes y aire, lo más realista. Pide 2 hilos de CPU; añade ~70 ms.
-  Elígelo en **Ajustes → Motor**.
-- **Efectos:** Robot, Radio, Demonio, Ardilla, Eco y Cueva, sobre la voz IA o la tuya, y **tono**
-  de -12 a +12 semitonos. Todo en vivo desde el panel de la izquierda.
-- **Reducir ruido:** RNNoise limpia el micrófono (teclado, ventilador) antes del modelo.
-- **Cambia de voz desde cualquier app** con `Ctrl+Alt+1`…`9` (se puede desactivar en Ajustes).
-- **Retratos:** cada voz tiene su personaje ilustrado; pon la foto que quieras a cualquier voz con
-  el botón de la cámara de su tarjeta, o al clonarla.
-- **8 voces nuevas** donadas por voluntarios (CC0): Valeria, Mateo, Rafael, Iván, Álvaro, Clara,
-  Irene y Noelia. Ya son 16.
-- **Menos latencia:** en los silencios la salida descarta el búfer que no hizo falta.
-- Consola rediseñada para que todo quepa: teclas con piloto en lugar de interruptores.
+- **Configuración automática.** La primera vez (y cuando quieras, en **Ajustes → Configurar
+  automáticamente**) VoiceLab mira tu PC y se deja listo: descarga los modelos, elige tu
+  micrófono, comprueba VB-Cable, **mide qué modo aguanta tu procesador** (Ultra, Calidad o Rápido)
+  y cuántos hilos usar, calibra la ganancia, la puerta de ruido y la reducción de ruido a tu
+  habitación y te da consejos para tu equipo. `voicelab setup` hace el diagnóstico en la terminal.
+- **Actualizar es solo actualizar.** Si ya tienes VoiceLab, la app avisa cuando hay una versión
+  nueva y **Actualizar** descarga el instalador (comprueba su SHA-256), lo ejecuta con una barra
+  de progreso y vuelve a abrir VoiceLab. Si ejecutas el instalador a mano también detecta la
+  instalación existente y la reemplaza. Se conservan tus voces, ajustes y modelos, y quien ya
+  tenía VoiceLab configurado no vuelve a pasar por el asistente.
 
 ## Qué incluye VoiceLab
 

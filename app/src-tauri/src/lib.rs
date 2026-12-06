@@ -18,6 +18,7 @@ use voicelab_core::engine::bench::BenchStat;
 use voicelab_core::engine::download;
 use voicelab_core::engine::vc::SAMPLE_RATE;
 use voicelab_core::setup::{self as auto, DevicePlan, Hardware, MicLevel, MicSuggestion, Priority, SetupReport, Tip};
+use voicelab_core::update::{self, UpdateInfo};
 use voicelab_core::voice::{self, Voice};
 use voicelab_core::{ModelDir, SpeakerEncoder, audio_file, paths};
 
@@ -128,6 +129,8 @@ fn find_voice(id: &str) -> CmdResult<Voice> {
 
 #[derive(Serialize)]
 struct Overview {
+    /// This VoiceLab's version.
+    version: &'static str,
     models_ready: bool,
     models_dir: String,
     model_source: String,
@@ -145,6 +148,7 @@ struct Overview {
 fn overview(state: State<'_, AppState>) -> Overview {
     let inner = state.lock();
     Overview {
+        version: env!("CARGO_PKG_VERSION"),
         models_ready: inner.models.is_some(),
         models_dir: paths::models_dir().display().to_string(),
         model_source: download::source(),
@@ -415,6 +419,63 @@ async fn download_models(app: AppHandle) -> CmdResult<()> {
     .map_err(err)?
 }
 
+// ---- Updates --------------------------------------------------------------------------------
+
+/// A newer release, if there is one. Offline or GitHub down counts as "nothing new".
+#[tauri::command]
+async fn check_update() -> Option<UpdateInfo> {
+    tauri::async_runtime::spawn_blocking(|| update::check(env!("CARGO_PKG_VERSION")).ok().flatten())
+        .await
+        .ok()
+        .flatten()
+}
+
+#[derive(Clone, Serialize)]
+struct UpdateProgress {
+    done: u64,
+    total: u64,
+}
+
+/// Downloads the newest installer and hands over to it: it updates the existing installation in
+/// place with just a progress bar and starts VoiceLab again. Voices, settings and models are kept.
+#[tauri::command]
+async fn install_update(app: AppHandle) -> CmdResult<()> {
+    let handle = app.clone();
+    let installer = tauri::async_runtime::spawn_blocking(move || {
+        // Ask again instead of trusting what the UI remembers: the installer must come from here.
+        let info = update::check(env!("CARGO_PKG_VERSION"))
+            .map_err(|e| format!("{e:#}"))?
+            .ok_or("ya tienes la última versión")?;
+        let mut last = 0u64;
+        update::download_installer(&info, &std::env::temp_dir().join("voicelab-update"), |done, total| {
+            if done - last >= 1 << 20 || done == total {
+                last = done;
+                let _ = handle.emit("update-progress", UpdateProgress { done, total });
+            }
+        })
+        .map_err(|e| format!("{e:#}"))
+    })
+    .await
+    .map_err(err)??;
+    launch_installer(&app, &installer)
+}
+
+#[cfg(windows)]
+fn launch_installer(app: &AppHandle, installer: &Path) -> CmdResult<()> {
+    // /P: only a progress bar, /UPDATE: keep shortcuts and the install folder, /R: start VoiceLab after.
+    std::process::Command::new(installer).args(["/P", "/UPDATE", "/R"]).spawn().map_err(err)?;
+    let engine = app.state::<AppState>().lock().engine.take();
+    drop(engine); // free the audio devices before the installer replaces the files
+    app.exit(0);
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn launch_installer(_app: &AppHandle, _installer: &Path) -> CmdResult<()> {
+    Err("La actualización automática solo existe en Windows: descarga el instalador desde la página de la versión."
+        .into())
+}
+
 // ---- Automatic setup ------------------------------------------------------------------------
 
 fn report_path() -> PathBuf {
@@ -610,6 +671,8 @@ pub fn run() {
             setup_measure_mic,
             setup_calibrate,
             setup_finish,
+            check_update,
+            install_update,
         ])
         .run(tauri::generate_context!())
         .expect("error al iniciar VoiceLab");

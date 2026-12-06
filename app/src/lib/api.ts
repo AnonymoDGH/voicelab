@@ -62,7 +62,17 @@ export interface LiveInfo {
   latency_ms: number;
 }
 
+/** A newer release of VoiceLab. */
+export interface UpdateInfo {
+  version: string;
+  /** The release page, with the changelog. */
+  page_url: string;
+  size: number;
+}
+
 export interface Overview {
+  /** This VoiceLab's version. */
+  version: string;
   models_ready: boolean;
   models_dir: string;
   model_source: string;
@@ -219,6 +229,10 @@ export interface Api {
   setupCalibrate(noise: MicLevel, speech: MicLevel): Promise<MicSuggestion>;
   /** Saves the settings the setup chose and what it found; returns the tips for them. */
   setupFinish(settings: Settings, report: SetupReport): Promise<Tip[]>;
+  /** A newer release, or null (up to date, offline). */
+  checkUpdate(): Promise<UpdateInfo | null>;
+  /** Downloads the installer and hands over to it; VoiceLab closes and starts again updated. */
+  installUpdate(onProgress: (p: DownloadProgress) => void): Promise<void>;
   onEnabledChanged(cb: (enabled: boolean) => void): Promise<() => void>;
   /** A global voice hotkey switched the voice. */
   onVoiceChanged(cb: (id: string) => void): Promise<() => void>;
@@ -272,6 +286,17 @@ async function tauriApi(): Promise<Api> {
     setupMeasureMic: (input, seconds) => invoke("setup_measure_mic", { input, seconds }),
     setupCalibrate: (noise, speech) => invoke("setup_calibrate", { noise, speech }),
     setupFinish: (settings, report) => invoke("setup_finish", { settings, report }),
+    checkUpdate: () => invoke("check_update"),
+    async installUpdate(onProgress) {
+      const unlisten = await listen<{ done: number; total: number }>("update-progress", (e) =>
+        onProgress({ ...e.payload, file: "" }),
+      );
+      try {
+        await invoke("install_update");
+      } finally {
+        unlisten();
+      }
+    },
     onEnabledChanged: (cb) => listen<boolean>("enabled-changed", (e) => cb(e.payload)),
     onVoiceChanged: (cb) => listen<string>("voice-changed", (e) => cb(e.payload)),
   };

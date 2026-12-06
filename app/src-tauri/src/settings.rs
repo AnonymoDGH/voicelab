@@ -63,7 +63,18 @@ fn path() -> PathBuf {
 
 impl Settings {
     pub fn load() -> Self {
-        std::fs::read_to_string(path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+        std::fs::read_to_string(path()).map(|text| Self::from_json(&text)).unwrap_or_default()
+    }
+
+    /// Settings saved by a version from before the setup assistant belong to someone who already
+    /// configured VoiceLab by hand: updating must not put them through the setup again.
+    fn from_json(text: &str) -> Self {
+        let mut settings: Self = serde_json::from_str(text).unwrap_or_default();
+        let has_flag = serde_json::from_str::<serde_json::Value>(text).is_ok_and(|v| v.get("setup_done").is_some());
+        if !has_flag && settings.voice.is_some() {
+            settings.setup_done = true;
+        }
+        settings
     }
 
     pub fn save(&self) {
@@ -74,5 +85,32 @@ impl Settings {
         if let Ok(text) = serde_json::to_string_pretty(self) {
             let _ = std::fs::write(p, text);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fresh_install_runs_the_setup() {
+        assert!(!Settings::from_json("").setup_done);
+        assert!(!Settings::from_json("{}").setup_done);
+        assert!(!Settings::from_json("not json").setup_done);
+    }
+
+    #[test]
+    fn updating_from_a_version_without_the_assistant_skips_it() {
+        // 0.2.0 settings: a chosen voice and no `setup_done`.
+        let old = r#"{"voice":"carlos","variant":"ultra","threads":2,"denoise":true}"#;
+        let s = Settings::from_json(old);
+        assert!(s.setup_done);
+        assert_eq!((s.voice.as_deref(), s.threads), (Some("carlos"), 2));
+    }
+
+    #[test]
+    fn an_explicit_flag_wins() {
+        assert!(!Settings::from_json(r#"{"voice":"carlos","setup_done":false}"#).setup_done);
+        assert!(Settings::from_json(r#"{"setup_done":true}"#).setup_done);
     }
 }

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import type { Api, DownloadProgress, Overview, Settings, SetupProbe } from "./api";
+  import type { Api, DownloadProgress, Overview, Settings, SetupProbe, UpdateInfo } from "./api";
   import { THEMES, applyTheme } from "../theme";
   import Icon from "./Icon.svelte";
   import Tips from "./Tips.svelte";
@@ -11,6 +11,11 @@
     onSave,
     onModelsReady,
     onSetup,
+    update,
+    updating,
+    updateChecked,
+    onCheckUpdate,
+    onInstallUpdate,
   }: {
     api: Api;
     overview: Overview;
@@ -18,7 +23,22 @@
     onModelsReady: () => void;
     /** Open the automatic setup. */
     onSetup: () => void;
+    update: UpdateInfo | null;
+    updating: DownloadProgress | null;
+    /** A check already ran, so "no update" means up to date. */
+    updateChecked: boolean;
+    onCheckUpdate: () => Promise<void>;
+    onInstallUpdate: () => Promise<void>;
   } = $props();
+  let checkingUpdate = $state(false);
+  async function checkUpdate() {
+    checkingUpdate = true;
+    try {
+      await onCheckUpdate();
+    } finally {
+      checkingUpdate = false;
+    }
+  }
 
   // Local editable copy; saved on each change.
   // svelte-ignore state_referenced_locally
@@ -252,6 +272,28 @@
     </div>
   </div>
 
+  <div class="section">
+    <div class="side">
+      <span class="label">Versión</span>
+      <p>Actualizar reemplaza la instalación que ya tienes: tus voces, ajustes y modelos se conservan.</p>
+    </div>
+    <div class="fields">
+      <div class="ver mono">VoiceLab {overview.version}</div>
+      {#if update}
+        <div class="note ok">
+          <Icon name="download" size={15} />
+          <span>Hay una versión nueva: <b>{update.version}</b> ({mb(update.size)} MB)</span>
+          <button class="signal" disabled={!!updating} onclick={onInstallUpdate}>{updating ? "Descargando…" : "Actualizar ahora"}</button>
+        </div>
+      {:else}
+        <div class="actions">
+          <button onclick={checkUpdate} disabled={checkingUpdate}>{checkingUpdate ? "Buscando…" : "Buscar actualizaciones"}</button>
+          {#if updateChecked && !checkingUpdate}<span class="text2 small">No hay versiones nuevas.</span>{/if}
+        </div>
+      {/if}
+    </div>
+  </div>
+
   {#if saveError}<p class="error">{saveError}</p>{/if}
 </section>
 
@@ -462,6 +504,14 @@
     align-items: center;
     gap: 8px;
     width: fit-content;
+  }
+  .ver {
+    font-size: 13px;
+  }
+  .actions {
+    display: flex;
+    align-items: center;
+    gap: 12px;
   }
   .tiplabel {
     margin-top: 6px;
