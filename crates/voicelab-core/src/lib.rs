@@ -5,6 +5,7 @@ pub mod audio_file;
 pub mod dsp;
 pub mod engine;
 pub mod paths;
+pub mod setup;
 pub mod voice;
 
 pub use engine::{ModelDir, SpeakerEncoder, StreamingVc, Variant};

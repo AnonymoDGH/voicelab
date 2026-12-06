@@ -1,3 +1,4 @@
+pub mod bench;
 pub mod bwe;
 pub mod download;
 pub mod models;

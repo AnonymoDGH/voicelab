@@ -17,7 +17,8 @@ await mkdir(out, { recursive: true });
 const server = await createServer({ root, server: { port: 5174, strictPort: true }, logLevel: "error" });
 await server.listen();
 const base = "http://localhost:5174";
-const browser = await chromium.launch();
+// CHROMIUM=/path/to/chrome uses an existing browser instead of the one `playwright install` fetches.
+const browser = await chromium.launch(process.env.CHROMIUM ? { executablePath: process.env.CHROMIUM, args: ["--no-sandbox"] } : {});
 const errors = [];
 
 async function page(path, { scale = 1, width = 1200, height = 800 } = {}) {
@@ -91,6 +92,17 @@ for (const theme of ["estudio", "papel", "medianoche", "neon", "contraste"]) {
   await p.click("nav >> text=Ajustes");
   await p.waitForTimeout(300);
   await save("ajustes.webp", await p.screenshot());
+}
+
+// Automatic setup: the speed step, once the modes were tested (the mock answers instantly with ?fast)
+{
+  const p = await page("/?theme=estudio&setup&fast", { scale: 2 });
+  await p.waitForSelector("text=Paso 2 de 5"); // equipment is detected on its own
+  await p.click("text=Continuar"); // audio -> microphone
+  await p.click("text=Omitir este paso");
+  await p.waitForSelector("text=Recomendado");
+  await p.waitForTimeout(300);
+  await save("setup.webp", await p.screenshot());
 }
 
 await browser.close();

@@ -1,5 +1,18 @@
 // Browser-only stand-in for the Rust backend (UI preview and tests).
-import type { Api, LiveStatus, Overview, Settings, VoiceInfo } from "./api";
+import type {
+  Api,
+  BenchOutcome,
+  BenchStat,
+  LiveStatus,
+  MicLevel,
+  MicSuggestion,
+  Overview,
+  Settings,
+  SetupProbe,
+  Tip,
+  Variant,
+  VoiceInfo,
+} from "./api";
 
 const VCTK = "VCTK Corpus (CSTR, University of Edinburgh) via kyutai/tts-voices";
 const DONATION = "Unmute Voice Donation Project (Kyutai) via kyutai/tts-voices";
@@ -29,6 +42,40 @@ function print(id: string): number[] {
     h = Math.imul(h ^ (h >>> 15), 2246822507) >>> 0;
     return 0.15 + 0.85 * (h / 2 ** 32);
   });
+}
+
+// A plausible i5 laptop for the setup preview: each mode's load by threads.
+const LAPTOP = { cpu: "Intel(R) Core(TM) i5-8250U CPU @ 1.60GHz", physical_cores: 4, logical_cores: 8, ram_gb: 7.9 };
+const LOADS: Record<Variant, number[]> = { "120ms": [0.24], "40ms": [0.5], ultra: [0, 0.8, 0.55] }; // index = threads - 1
+const BLOCK_MS: Record<Variant, number> = { "120ms": 160, "40ms": 80, ultra: 160 };
+const MODEL_LATENCY: Record<Variant, number> = { "120ms": 265, "40ms": 185, ultra: 315 };
+
+function stat(variant: Variant, threads: number): BenchStat {
+  const load = LOADS[variant][threads - 1] ?? 1;
+  const block_ms = BLOCK_MS[variant];
+  return {
+    variant,
+    threads,
+    block_ms,
+    p50_ms: load * block_ms * 0.7,
+    p99_ms: load * block_ms,
+    rtf: load * 0.7,
+    load,
+    verdict: load <= 0.6 ? "comfortable" : load <= 0.85 ? "tight" : "too_slow",
+    latency_ms: MODEL_LATENCY[variant],
+  };
+}
+
+// The same rules as the backend's `calibrate`, for the preview.
+function calibrate(noise: MicLevel, speech: MicLevel): MicSuggestion {
+  const base = { noise_db: noise.level_db, speech_db: speech.level_db, peak_db: speech.peak_db };
+  if (speech.peak_db < -75) return { ...base, state: "silent", input_gain_db: 0, gate_db: -50, denoise: false };
+  const snr = speech.level_db - noise.level_db;
+  const state = speech.peak_db > -1 ? "too_loud" : speech.level_db < -42 || snr < 10 ? "too_quiet" : "good";
+  let gain = Math.round(Math.min(12, Math.max(-12, -20 - speech.level_db)));
+  if (Math.abs(gain) < 2) gain = 0;
+  const gate = Math.round(Math.min(-30, Math.max(-70, Math.min(noise.level_db + gain + 8, speech.level_db + gain - 12))));
+  return { ...base, state, input_gain_db: gain, gate_db: gate, denoise: noise.level_db > -55 || snr < 25 };
 }
 
 export function mockApi(): Api {
@@ -91,8 +138,10 @@ export function mockApi(): Api {
     effect: "none",
     pitch: 0,
     voice_hotkeys: true,
+    setup_done: !params.has("setup"), // ?setup opens the automatic setup, as on a first run
   };
   let running = false;
+  let micCalls = 0;
   let enabled = true;
   let muted = false;
   let modelsReady = params.get("models") !== "missing";
@@ -214,6 +263,58 @@ export function mockApi(): Api {
         await wait(60);
       }
       modelsReady = true;
+    },
+    async setupProbe(): Promise<SetupProbe> {
+      await wait(500);
+      const o = overview();
+      const tips: Tip[] = [
+        ...(hasCable
+          ? []
+          : [{ level: "warn" as const, title: "Falta el micrófono virtual", body: "Instala VB-Cable (gratis) y reinicia el PC. Después elige «CABLE Output» como micrófono en Discord, OBS o tu juego." }]),
+        { level: "info", title: "Habla a 15-20 cm del micrófono", body: "La IA copia lo que oye: una habitación con eco, otras voces o música de fondo empeoran el resultado." },
+        { level: "info", title: "Atajos desde cualquier app", body: "Ctrl+Alt+1…9 cambian de voz y Ctrl+Alt+V alterna entre tu voz y la voz IA, también dentro de un juego." },
+      ];
+      return {
+        hardware: LAPTOP,
+        devices: { input: o.inputs[0], virtual_cable: o.virtual_cable, monitor: o.outputs[0] },
+        models_ready: modelsReady,
+        report: null,
+        tips,
+      };
+    },
+    async setupBenchmark(onProgress): Promise<BenchOutcome> {
+      const plan: [string, Variant, number][] = [
+        ["Probando Calidad con 1 hilo", "120ms", 1],
+        ["Probando Rápido con 1 hilo", "40ms", 1],
+        ["Probando Ultra con 2 hilos", "ultra", 2],
+        ["Probando Ultra con 3 hilos", "ultra", 3],
+      ];
+      const results: BenchStat[] = [];
+      for (const [i, [label, variant, threads]] of plan.entries()) {
+        onProgress({ label, fraction: i / plan.length });
+        await wait(params.has("fast") ? 20 : 900);
+        results.push(stat(variant, threads));
+      }
+      onProgress({ label: "Listo", fraction: 1 });
+      const best = (["120ms", "40ms", "ultra"] as Variant[]).map(
+        (v) => results.filter((r) => r.variant === v).find((r) => r.verdict === "comfortable") ?? results.filter((r) => r.variant === v).at(-1)!,
+      );
+      return { results, best, realism: best[2], speed: best[1] };
+    },
+    async setupMeasureMic(_input, seconds): Promise<MicLevel> {
+      await wait(params.has("fast") ? 20 : seconds * 1000);
+      // The first recording is the room, the second one is a voice.
+      micCalls++;
+      return micCalls % 2 === 1
+        ? { floor_db: -66, level_db: -58, peak_db: -48 }
+        : { floor_db: -48, level_db: -26, peak_db: -9 };
+    },
+    async setupCalibrate(noise, speech) {
+      return calibrate(noise, speech);
+    },
+    async setupFinish(s) {
+      Object.assign(settings, s);
+      return (await this.setupProbe()).tips;
     },
     pickAudioFile: async () => "C:\\Users\\tu\\Música\\mi_referencia.wav",
     openUrl: async (url) => void window.open(url, "_blank"),

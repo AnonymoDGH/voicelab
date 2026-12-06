@@ -25,6 +25,8 @@ export interface Settings {
   pitch: number;
   /** Ctrl+Alt+1..9 pick a voice from any app. */
   voice_hotkeys: boolean;
+  /** The automatic setup ran (or was skipped). */
+  setup_done: boolean;
 }
 
 export interface Device {
@@ -107,6 +109,91 @@ export interface DownloadProgress {
   file: string;
 }
 
+// ---- Automatic setup ----
+
+export interface Hardware {
+  cpu: string;
+  physical_cores: number;
+  logical_cores: number;
+  ram_gb: number;
+}
+
+/** What the setup would use: the microphone, the virtual cable (if installed) and where you hear yourself. */
+export interface DevicePlan {
+  input: Device | null;
+  virtual_cable: Device | null;
+  monitor: Device | null;
+}
+
+export type Verdict = "comfortable" | "tight" | "too_slow";
+
+/** One speed test of a mode on this CPU. `load` = slowest steps / time each step covers. */
+export interface BenchStat {
+  variant: Variant;
+  threads: number;
+  block_ms: number;
+  p50_ms: number;
+  p99_ms: number;
+  rtf: number;
+  load: number;
+  verdict: Verdict;
+  latency_ms: number;
+}
+
+export interface BenchOutcome {
+  results: BenchStat[];
+  /** The best test of each mode that was run. */
+  best: BenchStat[];
+  /** The recommended mode when you want the most natural voice / the shortest delay. */
+  realism: BenchStat | null;
+  speed: BenchStat | null;
+}
+
+export interface SetupProgress {
+  label: string;
+  fraction: number;
+}
+
+/** Levels in dBFS over a few seconds of microphone. */
+export interface MicLevel {
+  floor_db: number;
+  level_db: number;
+  peak_db: number;
+}
+
+export type MicState = "silent" | "too_quiet" | "good" | "too_loud";
+
+export interface MicSuggestion {
+  state: MicState;
+  noise_db: number;
+  speech_db: number;
+  peak_db: number;
+  input_gain_db: number;
+  gate_db: number;
+  denoise: boolean;
+}
+
+export interface SetupReport {
+  hardware: Hardware;
+  results: BenchStat[];
+  chosen: { variant: Variant; threads: number } | null;
+  mic: MicSuggestion | null;
+}
+
+export interface Tip {
+  level: "warn" | "info" | "ok";
+  title: string;
+  body: string;
+}
+
+export interface SetupProbe {
+  hardware: Hardware;
+  devices: DevicePlan;
+  models_ready: boolean;
+  report: SetupReport | null;
+  tips: Tip[];
+}
+
 export interface Api {
   overview(): Promise<Overview>;
   liveStatus(): Promise<LiveStatus>;
@@ -124,6 +211,14 @@ export interface Api {
   downloadModels(onProgress: (p: DownloadProgress) => void): Promise<void>;
   pickAudioFile(): Promise<string | null>;
   openUrl(url: string): Promise<void>;
+  /** Hardware, the devices the setup would pick and the tips so far. */
+  setupProbe(): Promise<SetupProbe>;
+  /** Times each mode on this CPU (stops the engine). */
+  setupBenchmark(onProgress: (p: SetupProgress) => void): Promise<BenchOutcome>;
+  setupMeasureMic(input: string | null, seconds: number): Promise<MicLevel>;
+  setupCalibrate(noise: MicLevel, speech: MicLevel): Promise<MicSuggestion>;
+  /** Saves the settings the setup chose and what it found; returns the tips for them. */
+  setupFinish(settings: Settings, report: SetupReport): Promise<Tip[]>;
   onEnabledChanged(cb: (enabled: boolean) => void): Promise<() => void>;
   /** A global voice hotkey switched the voice. */
   onVoiceChanged(cb: (id: string) => void): Promise<() => void>;
@@ -165,6 +260,18 @@ async function tauriApi(): Promise<Api> {
       return typeof file === "string" ? file : null;
     },
     openUrl: (url) => opener.openUrl(url),
+    setupProbe: () => invoke("setup_probe"),
+    async setupBenchmark(onProgress) {
+      const unlisten = await listen<SetupProgress>("setup-progress", (e) => onProgress(e.payload));
+      try {
+        return await invoke("setup_benchmark");
+      } finally {
+        unlisten();
+      }
+    },
+    setupMeasureMic: (input, seconds) => invoke("setup_measure_mic", { input, seconds }),
+    setupCalibrate: (noise, speech) => invoke("setup_calibrate", { noise, speech }),
+    setupFinish: (settings, report) => invoke("setup_finish", { settings, report }),
     onEnabledChanged: (cb) => listen<boolean>("enabled-changed", (e) => cb(e.payload)),
     onVoiceChanged: (cb) => listen<string>("voice-changed", (e) => cb(e.payload)),
   };

@@ -1,18 +1,23 @@
 <script lang="ts">
-  import type { Api, DownloadProgress, Overview, Settings } from "./api";
+  import { onMount } from "svelte";
+  import type { Api, DownloadProgress, Overview, Settings, SetupProbe } from "./api";
   import { THEMES, applyTheme } from "../theme";
   import Icon from "./Icon.svelte";
+  import Tips from "./Tips.svelte";
 
   let {
     api,
     overview,
     onSave,
     onModelsReady,
+    onSetup,
   }: {
     api: Api;
     overview: Overview;
     onSave: (s: Settings) => Promise<void>;
     onModelsReady: () => void;
+    /** Open the automatic setup. */
+    onSetup: () => void;
   } = $props();
 
   // Local editable copy; saved on each change.
@@ -21,6 +26,10 @@
   let saveError = $state<string | null>(null);
   let progress = $state<DownloadProgress | null>(null);
   let downloadError = $state<string | null>(null);
+  let probe = $state<SetupProbe | null>(null);
+  onMount(() => {
+    api.setupProbe().then((p) => (probe = p), () => {});
+  });
 
   const gateOn = $derived(s.gate_db > -100);
   const cable = $derived(overview.virtual_cable);
@@ -60,6 +69,26 @@
 
 <section class="page">
   <h1>Ajustes</h1>
+
+  <div class="section">
+    <div class="side">
+      <span class="label">Tu PC</span>
+      <p>El asistente mira tu procesador, elige el mejor modo, busca el micrófono y calibra el nivel por ti.</p>
+    </div>
+    <div class="fields">
+      {#if probe}
+        <div class="pc mono">
+          <span>{probe.hardware.cpu}</span>
+          <span>{probe.hardware.physical_cores} núcleos · {probe.hardware.logical_cores} hilos · {probe.hardware.ram_gb.toFixed(1)} GB</span>
+        </div>
+      {/if}
+      <button class="signal wand" onclick={onSetup}><Icon name="sparkles" size={15} /> {overview.settings.setup_done ? "Volver a configurar automáticamente" : "Configurar automáticamente"}</button>
+      {#if probe}
+        <span class="label tiplabel">Consejos para tu PC</span>
+        <Tips tips={probe.tips} />
+      {/if}
+    </div>
+  </div>
 
   <div class="section">
     <div class="side">
@@ -417,6 +446,25 @@
     height: 100%;
     background: var(--signal);
     transition: width 0.2s;
+  }
+  .pc {
+    display: grid;
+    gap: 2px;
+    font-size: 12px;
+    color: var(--text-2);
+  }
+  .pc span:first-child {
+    color: var(--text);
+    font-weight: 500;
+  }
+  .wand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: fit-content;
+  }
+  .tiplabel {
+    margin-top: 6px;
   }
   .dl {
     display: flex;

@@ -5,6 +5,7 @@
   import Deck from "./lib/Deck.svelte";
   import Icon from "./lib/Icon.svelte";
   import SettingsView from "./lib/SettingsView.svelte";
+  import Setup from "./lib/Setup.svelte";
   import StatusBar from "./lib/StatusBar.svelte";
   import Voices from "./lib/Voices.svelte";
   import { portraitFromFile } from "./lib/portrait";
@@ -18,6 +19,7 @@
   let info = $state<LiveInfo | null>(null);
   let view = $state<View>("voices");
   let starting = $state(false);
+  let setupOpen = $state(false);
   let toast = $state<{ text: string; bad: boolean } | null>(null);
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -50,7 +52,8 @@
       api = await apiPromise;
       await refresh();
       applyTheme(ov!.settings.theme);
-      if (!ov!.models_ready) view = "settings";
+      setupOpen = !ov!.settings.setup_done; // first run: configure everything automatically
+      if (!ov!.models_ready && !setupOpen) view = "settings";
       const offEnabled = await api.onEnabledChanged(() => poll());
       const offVoice = await api.onVoiceChanged((id) => {
         ov!.settings.voice = id;
@@ -127,6 +130,18 @@
     }
   }
 
+  async function closeSetup(applied: boolean) {
+    setupOpen = false;
+    await refresh(); // the setup may have downloaded the models
+    if (applied) {
+      view = "voices";
+      notify("Todo configurado. Elige una voz y pulsa el botón de encendido.");
+    } else {
+      await saveSettings({ ...ov!.settings, setup_done: true });
+      if (!ov!.models_ready) view = "settings";
+    }
+  }
+
   async function saveSettings(s: Settings) {
     await api!.updateSettings(s);
     ov!.settings = s;
@@ -165,7 +180,9 @@
   ];
 </script>
 
-{#if api && ov}
+{#if api && ov && setupOpen}
+  <Setup {api} overview={ov} onClose={closeSetup} />
+{:else if api && ov}
   <div class="shell">
     <header class="top">
       <div class="brand">
@@ -227,7 +244,13 @@
         {:else if view === "clone"}
           <Clone {api} modelsReady={ov.models_ready} onCreated={voiceCreated} />
         {:else}
-          <SettingsView {api} overview={ov} onSave={saveSettings} onModelsReady={() => refresh().then(() => notify("Modelos listos"))} />
+          <SettingsView
+            {api}
+            overview={ov}
+            onSave={saveSettings}
+            onModelsReady={() => refresh().then(() => notify("Modelos listos"))}
+            onSetup={() => (setupOpen = true)}
+          />
         {/if}
       </main>
     </div>

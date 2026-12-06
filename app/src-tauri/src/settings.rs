@@ -29,6 +29,8 @@ pub struct Settings {
     pub pitch: f32,
     /// Ctrl+Alt+1..9 pick the voice in that slot from any app.
     pub voice_hotkeys: bool,
+    /// The automatic setup ran (or was skipped): do not offer it again at start-up.
+    pub setup_done: bool,
 }
 
 impl Default for Settings {
@@ -50,6 +52,7 @@ impl Default for Settings {
             effect: Effect::None,
             pitch: 0.0,
             voice_hotkeys: true,
+            setup_done: false,
         }
     }
 }

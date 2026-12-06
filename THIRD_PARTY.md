@@ -11,6 +11,7 @@
 | Grabaciones propias de Kyutai para unmute.sh | Audio de referencia de la voz Noelia | CC0-1.0 | [kyutai/tts-voices](https://huggingface.co/kyutai/tts-voices) `unmute-prod-website/` |
 | AP-BWE | Extensión de banda 16 → 48 kHz del modo Ultra (`bwe_16k_48k.int8.onnx`) | MIT | [yxlu-0102/AP-BWE](https://github.com/yxlu-0102/AP-BWE) |
 | RNNoise (nnnoiseless) | Reducción de ruido del micrófono | BSD-3-Clause | [xiph/rnnoise](https://github.com/xiph/rnnoise), [nnnoiseless](https://github.com/jneem/nnnoiseless) |
+| sysinfo | Detecta el procesador y la memoria en el asistente de configuración | MIT | [GuillaumeGomez/sysinfo](https://github.com/GuillaumeGomez/sysinfo) |
 | ONNX Runtime | Inferencia en CPU | MIT | [microsoft/onnxruntime](https://github.com/microsoft/onnxruntime) |
 | Notionists (Zoish) | Ilustraciones de los retratos de las voces incluidas (`voices/*.svg`) | CC0-1.0 | [heyzoish.gumroad.com](https://heyzoish.gumroad.com/l/notionists) |
 | DiceBear | Genera esos retratos (`npm run portraits`; solo desarrollo, no se distribuye) | MIT | [dicebear/dicebear](https://github.com/dicebear/dicebear) |
