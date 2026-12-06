@@ -51,7 +51,11 @@ jobs:
     needs: [core, ui]
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      # Fijo: Rust 1.100 cambió el diseño de target/ y ort-sys (rc.13) deja de copiar DirectML.dll
+      # junto al .exe (falla con "path not found"). 1.99.0 es el que compiló v0.2.0.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.0
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v4
         with:
