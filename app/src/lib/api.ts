@@ -27,6 +27,84 @@ export interface Settings {
   voice_hotkeys: boolean;
   /** The automatic setup ran (or was skipped). */
   setup_done: boolean;
+  /** Turn the engine on as soon as VoiceLab opens. */
+  auto_start: boolean;
+  /** Look for a newer VoiceLab when it opens. */
+  check_updates: boolean;
+  /** Ask before deleting a voice. */
+  confirm_delete: boolean;
+  /** Say it on screen when the voice changes. */
+  voice_notices: boolean;
+  /** Accent colour `#rrggbb`; empty keeps the theme's own. */
+  accent: string;
+  /** Interface zoom in percent (80 to 130). */
+  ui_scale: number;
+  reduce_motion: boolean;
+  /** Pictures on the voice tiles. */
+  show_portraits: boolean;
+  tile_size: "small" | "medium" | "large";
+  /** Global shortcuts ("" = none). */
+  hotkey_mute: string;
+  hotkey_monitor: string;
+  /** Mods that are on, with the permissions granted to each. */
+  mods_enabled: Record<string, string[]>;
+}
+
+// ---- Mods ----
+
+export type Permission = "voices" | "effects" | "engine" | "status" | "hotkeys" | "ui" | "appearance";
+
+export interface ModTheme {
+  id: string;
+  name: string;
+  hint: string;
+  /** Built-in theme that fills in what `vars` leaves out. */
+  base: string;
+  dark: boolean;
+  vars: Record<string, string>;
+}
+
+/** A one-click voice + tone + effect, optionally with a global shortcut. */
+export interface ModScene {
+  id: string;
+  name: string;
+  voice: string | null;
+  pitch: number | null;
+  effect: Effect | null;
+  denoise: boolean | null;
+  hotkey: string | null;
+}
+
+export interface ModManifest {
+  id: string;
+  name: string;
+  version: string;
+  author: string;
+  description: string;
+  permissions: Permission[];
+  style: string | null;
+  script: string | null;
+  themes: ModTheme[];
+  scenes: ModScene[];
+}
+
+/** A mod folder: valid ones carry their manifest, broken ones the reason. */
+export interface ModEntry {
+  id: string;
+  manifest: ModManifest | null;
+  error: string | null;
+}
+
+/** The `.vlmod` file: one JSON document with the manifest and its text files. */
+export interface ModBundle {
+  vlmod: 1;
+  manifest: ModManifest;
+  files: Record<string, string>;
+}
+
+export interface HotkeyError {
+  accel: string;
+  error: string;
 }
 
 export interface Device {
@@ -233,6 +311,32 @@ export interface Api {
   checkUpdate(): Promise<UpdateInfo | null>;
   /** Downloads the installer and hands over to it; VoiceLab closes and starts again updated. */
   installUpdate(onProgress: (p: DownloadProgress) => void): Promise<void>;
+  // ---- Mods and extra settings ----
+  modsList(): Promise<ModEntry[]>;
+  modRead(id: string, file: string): Promise<string>;
+  /** Installs (or replaces) a mod from its `.vlmod` JSON text. */
+  modInstall(bundle: string): Promise<ModEntry>;
+  /** A mod with all its files, as the editor opens it. */
+  modBundle(id: string): Promise<ModBundle>;
+  modImportFile(path: string): Promise<ModEntry>;
+  modExportFile(id: string, path: string): Promise<void>;
+  modDelete(id: string): Promise<void>;
+  /** A mod's own saved data, as JSON text. */
+  modStorageLoad(id: string): Promise<string>;
+  modStorageSave(id: string, json: string): Promise<void>;
+  /** All the global shortcuts mods want; returns the ones that could not be registered. */
+  modSetHotkeys(shortcuts: string[]): Promise<HotkeyError[]>;
+  pickFile(kind: "mod" | "settings"): Promise<string | null>;
+  pickSavePath(kind: "mod" | "settings", name: string): Promise<string | null>;
+  openFolder(kind: "data" | "voices" | "mods" | "models"): Promise<void>;
+  settingsExport(path: string): Promise<void>;
+  settingsImport(path: string): Promise<Settings>;
+  settingsReset(): Promise<Settings>;
+  /** Interface zoom in percent. */
+  setZoom(percent: number): Promise<void>;
+  onModHotkey(cb: (accel: string) => void): Promise<() => void>;
+  /** A global shortcut changed mute or "Escucharme". */
+  onFlagsChanged(cb: () => void): Promise<() => void>;
   onEnabledChanged(cb: (enabled: boolean) => void): Promise<() => void>;
   /** A global voice hotkey switched the voice. */
   onVoiceChanged(cb: (id: string) => void): Promise<() => void>;
@@ -297,6 +401,38 @@ async function tauriApi(): Promise<Api> {
         unlisten();
       }
     },
+    modsList: () => invoke("mods_list"),
+    modRead: (id, file) => invoke("mod_read", { id, file }),
+    modInstall: (bundle) => invoke("mod_install", { bundle }),
+    modBundle: (id) => invoke("mod_bundle", { id }),
+    modImportFile: (path) => invoke("mod_import_file", { path }),
+    modExportFile: (id, path) => invoke("mod_export_file", { id, path }),
+    modDelete: (id) => invoke("mod_delete", { id }),
+    modStorageLoad: (id) => invoke("mod_storage_load", { id }),
+    modStorageSave: (id, json) => invoke("mod_storage_save", { id, json }),
+    modSetHotkeys: (shortcuts) => invoke("mod_set_hotkeys", { shortcuts }),
+    async pickFile(kind) {
+      const file = await dialog.open({
+        multiple: false,
+        filters: kind === "mod" ? [{ name: "Mod de VoiceLab", extensions: ["vlmod", "json"] }] : [{ name: "Ajustes", extensions: ["json"] }],
+      });
+      return typeof file === "string" ? file : null;
+    },
+    pickSavePath: (kind, name) =>
+      dialog.save({
+        defaultPath: name,
+        filters: kind === "mod" ? [{ name: "Mod de VoiceLab", extensions: ["vlmod"] }] : [{ name: "Ajustes", extensions: ["json"] }],
+      }),
+    openFolder: (kind) => invoke("open_folder", { kind }),
+    settingsExport: (path) => invoke("settings_export", { path }),
+    settingsImport: (path) => invoke("settings_import", { path }),
+    settingsReset: () => invoke("settings_reset"),
+    async setZoom(percent) {
+      const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+      await getCurrentWebview().setZoom(percent / 100);
+    },
+    onModHotkey: (cb) => listen<string>("mod-hotkey", (e) => cb(e.payload)),
+    onFlagsChanged: (cb) => listen("flags-changed", () => cb()),
     onEnabledChanged: (cb) => listen<boolean>("enabled-changed", (e) => cb(e.payload)),
     onVoiceChanged: (cb) => listen<string>("voice-changed", (e) => cb(e.payload)),
   };

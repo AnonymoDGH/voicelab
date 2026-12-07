@@ -1,5 +1,6 @@
 //! Tauri backend: exposes the VoiceLab engine to the web UI.
 
+mod mods;
 mod settings;
 
 use std::io::Read;
@@ -12,6 +13,7 @@ use serde::Serialize;
 use settings::Settings;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_opener::OpenerExt;
 use voicelab_core::audio::devices::{self, DeviceInfo, Direction};
 use voicelab_core::audio::{Controls, LiveConfig, LiveEngine, LiveInfo, StatsSnapshot, VB_CABLE_URL, record};
 use voicelab_core::engine::bench::BenchStat;
@@ -40,6 +42,8 @@ struct Inner {
 pub struct AppState {
     inner: Mutex<Inner>,
     controls: Arc<Controls>,
+    /// Global shortcuts that mods (and their scenes) asked for; pressing one tells the UI.
+    mod_hotkeys: Mutex<Vec<String>>,
 }
 
 impl AppState {
@@ -271,7 +275,8 @@ fn set_flags(state: State<'_, AppState>, enabled: Option<bool>, muted: Option<bo
 /// Save settings. Live values (gains, gate) apply at once; device or model changes restart
 /// the engine if it is running.
 #[tauri::command]
-async fn update_settings(app: AppHandle, settings: Settings) -> CmdResult<()> {
+async fn update_settings(app: AppHandle, mut settings: Settings) -> CmdResult<()> {
+    settings.sanitize();
     let state = app.state::<AppState>();
     let restart = {
         let mut inner = state.lock();
@@ -281,12 +286,15 @@ async fn update_settings(app: AppHandle, settings: Settings) -> CmdResult<()> {
             || old.monitor != settings.monitor
             || old.variant != settings.variant
             || old.threads != settings.threads;
-        let hotkey_changed = old.hotkey != settings.hotkey || old.voice_hotkeys != settings.voice_hotkeys;
+        let hotkey_changed = old.hotkey != settings.hotkey
+            || old.voice_hotkeys != settings.voice_hotkeys
+            || old.hotkey_mute != settings.hotkey_mute
+            || old.hotkey_monitor != settings.hotkey_monitor;
         apply_controls(&state.controls, &settings);
         settings.save();
         inner.settings = settings.clone();
         if hotkey_changed {
-            register_hotkeys(&app, &settings);
+            let _ = register_hotkeys(&app, &settings);
         }
         needs_restart && inner.engine.is_some()
     };
@@ -606,7 +614,15 @@ async fn setup_finish(app: AppHandle, settings: Settings, report: SetupReport) -
     tauri::async_runtime::spawn_blocking(move || probe(&app.state::<AppState>()).tips).await.map_err(err)
 }
 
-fn register_hotkeys(app: &AppHandle, settings: &Settings) {
+#[derive(Serialize)]
+struct HotkeyError {
+    accel: String,
+    error: String,
+}
+
+/// Registers every global shortcut: the built-in ones from the settings, then the mods'.
+/// Returns the mod shortcuts that could not be taken (invalid, or already in use).
+fn register_hotkeys(app: &AppHandle, settings: &Settings) -> Vec<HotkeyError> {
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
     let _ = gs.on_shortcut(settings.hotkey.as_str(), |app, _shortcut, event| {
@@ -617,6 +633,28 @@ fn register_hotkeys(app: &AppHandle, settings: &Settings) {
             let _ = app.emit("enabled-changed", enabled);
         }
     });
+    if !settings.hotkey_mute.is_empty() {
+        let _ = gs.on_shortcut(settings.hotkey_mute.as_str(), |app, _shortcut, event| {
+            if event.state() == ShortcutState::Pressed {
+                let c = &app.state::<AppState>().controls;
+                c.muted.store(!c.muted.load(Ordering::Relaxed), Ordering::Relaxed);
+                let _ = app.emit("flags-changed", ());
+            }
+        });
+    }
+    if !settings.hotkey_monitor.is_empty() {
+        let _ = gs.on_shortcut(settings.hotkey_monitor.as_str(), |app, _shortcut, event| {
+            if event.state() == ShortcutState::Pressed {
+                let state = app.state::<AppState>();
+                let on = !state.controls.monitor.load(Ordering::Relaxed);
+                state.controls.monitor.store(on, Ordering::Relaxed);
+                let mut inner = state.lock();
+                inner.settings.monitor_enabled = on;
+                inner.settings.save();
+                let _ = app.emit("flags-changed", ());
+            }
+        });
+    }
     if settings.voice_hotkeys {
         for n in 1..=9usize {
             let _ = gs.on_shortcut(format!("CommandOrControl+Alt+{n}").as_str(), move |app, _shortcut, event| {
@@ -631,6 +669,154 @@ fn register_hotkeys(app: &AppHandle, settings: &Settings) {
             });
         }
     }
+    let wanted = app.state::<AppState>().mod_hotkeys.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let mut errors = Vec::new();
+    for accel in wanted {
+        let name = accel.clone();
+        let taken = gs.on_shortcut(accel.as_str(), move |app, _shortcut, event| {
+            if event.state() == ShortcutState::Pressed {
+                let _ = app.emit("mod-hotkey", name.clone());
+            }
+        });
+        if let Err(e) = taken {
+            errors.push(HotkeyError { accel, error: e.to_string() });
+        }
+    }
+    errors
+}
+
+// ---- Mods and extra settings ----------------------------------------------------------------
+
+#[tauri::command]
+fn mods_list() -> Vec<mods::Entry> {
+    mods::list(&mods::root())
+}
+
+#[tauri::command]
+fn mod_read(id: String, file: String) -> CmdResult<String> {
+    mods::read_file(&mods::root(), &id, &file)
+}
+
+/// Installs a `.vlmod` document (the editor, the gallery and pasted code all come through here).
+#[tauri::command]
+fn mod_install(bundle: String) -> CmdResult<mods::Entry> {
+    let bundle = mods::parse_bundle(&bundle)?;
+    mods::install(&mods::root(), &bundle)?;
+    Ok(mods::Entry { id: bundle.manifest.id.clone(), manifest: Some(bundle.manifest), error: None })
+}
+
+/// A mod as one document with all its files (what the editor opens).
+#[tauri::command]
+fn mod_bundle(id: String) -> CmdResult<mods::Bundle> {
+    mods::export(&mods::root(), &id)
+}
+
+#[tauri::command]
+fn mod_import_file(path: PathBuf) -> CmdResult<mods::Entry> {
+    let mut text = String::new();
+    std::fs::File::open(&path)
+        .and_then(|f| f.take(2 << 20).read_to_string(&mut text))
+        .map_err(|e| format!("no se pudo leer el archivo: {e}"))?;
+    mod_install(text)
+}
+
+#[tauri::command]
+fn mod_export_file(id: String, path: PathBuf) -> CmdResult<()> {
+    let bundle = mods::export(&mods::root(), &id)?;
+    let text = serde_json::to_string_pretty(&bundle).map_err(err)?;
+    std::fs::write(path, text).map_err(|e| format!("no se pudo guardar el archivo: {e}"))
+}
+
+#[tauri::command]
+fn mod_delete(id: String) -> CmdResult<()> {
+    mods::delete(&mods::root(), &id)
+}
+
+#[tauri::command]
+fn mod_storage_load(id: String) -> CmdResult<String> {
+    mods::storage_load(&mods::storage_dir(), &id)
+}
+
+#[tauri::command]
+fn mod_storage_save(id: String, json: String) -> CmdResult<()> {
+    mods::storage_save(&mods::storage_dir(), &id, &json)
+}
+
+/// The global shortcuts mods want, all of them: replaces the previous set. Returns the ones
+/// that could not be registered.
+#[tauri::command]
+fn mod_set_hotkeys(app: AppHandle, state: State<'_, AppState>, shortcuts: Vec<String>) -> Vec<HotkeyError> {
+    let mut wanted: Vec<String> = Vec::new();
+    let mut errors = Vec::new();
+    for accel in shortcuts {
+        if !mods::valid_hotkey(&accel) {
+            errors.push(HotkeyError { accel, error: "no es un atajo válido".into() });
+        } else if !wanted.contains(&accel) {
+            wanted.push(accel);
+        }
+    }
+    *state.mod_hotkeys.lock().unwrap_or_else(|p| p.into_inner()) = wanted;
+    let settings = state.lock().settings.clone();
+    errors.extend(register_hotkeys(&app, &settings));
+    errors
+}
+
+/// Opens one of VoiceLab's folders in the file explorer.
+#[tauri::command]
+fn open_folder(app: AppHandle, kind: String) -> CmdResult<()> {
+    let dir = match kind.as_str() {
+        "data" => paths::data_dir(),
+        "voices" => paths::user_voices_dir(),
+        "mods" => mods::root(),
+        "models" => paths::models_dir(),
+        _ => return Err("carpeta desconocida".into()),
+    };
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    app.opener().open_path(dir.to_string_lossy(), None::<&str>).map_err(err)
+}
+
+/// Saves the settings to a file to carry them to another PC or keep a copy. Mods are left out.
+#[tauri::command]
+fn settings_export(state: State<'_, AppState>, path: PathBuf) -> CmdResult<()> {
+    let mut settings = state.lock().settings.clone();
+    settings.mods_enabled.clear();
+    let text = serde_json::to_string_pretty(&settings).map_err(err)?;
+    std::fs::write(path, text).map_err(|e| format!("no se pudo guardar el archivo: {e}"))
+}
+
+/// Loads settings saved by `settings_export`. Devices are PC-specific and the setup flag and the
+/// mods stay as they are here.
+#[tauri::command]
+async fn settings_import(app: AppHandle, path: PathBuf) -> CmdResult<Settings> {
+    let mut text = String::new();
+    std::fs::File::open(&path)
+        .and_then(|f| f.take(1 << 20).read_to_string(&mut text))
+        .map_err(|e| format!("no se pudo leer el archivo: {e}"))?;
+    let mut settings: Settings =
+        serde_json::from_str(&text).map_err(|e| format!("no es un archivo de ajustes de VoiceLab: {e}"))?;
+    let current = app.state::<AppState>().lock().settings.clone();
+    settings.input = None;
+    settings.output = None;
+    settings.monitor = None;
+    settings.setup_done = true;
+    settings.mods_enabled = current.mods_enabled;
+    if settings.voice.as_deref().is_some_and(|v| find_voice(v).is_err()) {
+        settings.voice = current.voice;
+    }
+    settings.sanitize();
+    update_settings(app, settings.clone()).await?;
+    Ok(settings)
+}
+
+/// Puts every option back to its default; the chosen voice, the mods and the fact that the setup
+/// already ran stay.
+#[tauri::command]
+async fn settings_reset(app: AppHandle) -> CmdResult<Settings> {
+    let current = app.state::<AppState>().lock().settings.clone();
+    let settings =
+        Settings { voice: current.voice, setup_done: true, mods_enabled: current.mods_enabled, ..Settings::default() };
+    update_settings(app, settings.clone()).await?;
+    Ok(settings)
 }
 
 pub fn run() {
@@ -641,6 +827,7 @@ pub fn run() {
     let state = AppState {
         inner: Mutex::new(Inner { settings, engine: None, models: open_models(), report: load_report() }),
         controls,
+        mod_hotkeys: Mutex::new(Vec::new()),
     };
 
     tauri::Builder::default()
@@ -649,7 +836,7 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(state)
         .setup(move |app| {
-            register_hotkeys(app.handle(), &hotkey_settings);
+            let _ = register_hotkeys(app.handle(), &hotkey_settings);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -673,6 +860,20 @@ pub fn run() {
             setup_finish,
             check_update,
             install_update,
+            mods_list,
+            mod_read,
+            mod_install,
+            mod_bundle,
+            mod_import_file,
+            mod_export_file,
+            mod_delete,
+            mod_storage_load,
+            mod_storage_save,
+            mod_set_hotkeys,
+            open_folder,
+            settings_export,
+            settings_import,
+            settings_reset,
         ])
         .run(tauri::generate_context!())
         .expect("error al iniciar VoiceLab");

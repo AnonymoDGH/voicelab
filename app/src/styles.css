@@ -154,3 +154,21 @@ kbd {
   border: 1px solid var(--line-strong);
   background: var(--surface-2);
 }
+
+/* Ajustes → Apariencia → «Reducir animaciones», y lo que pide el sistema. */
+.reduce-motion *,
+.reduce-motion *::before,
+.reduce-motion *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}

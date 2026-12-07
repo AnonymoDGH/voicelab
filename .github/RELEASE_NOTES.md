@@ -24,16 +24,15 @@ Con la línea de comandos: `voicelab download-models`, después `voicelab bench`
 
 ## Cambios en esta versión
 
-- **Configuración automática.** La primera vez (y cuando quieras, en **Ajustes → Configurar
-  automáticamente**) VoiceLab mira tu PC y se deja listo: descarga los modelos, elige tu
-  micrófono, comprueba VB-Cable, **mide qué modo aguanta tu procesador** (Ultra, Calidad o Rápido)
-  y cuántos hilos usar, calibra la ganancia, la puerta de ruido y la reducción de ruido a tu
-  habitación y te da consejos para tu equipo. `voicelab setup` hace el diagnóstico en la terminal.
-- **Actualizar es solo actualizar.** Si ya tienes VoiceLab, la app avisa cuando hay una versión
-  nueva y **Actualizar** descarga el instalador (comprueba su SHA-256), lo ejecuta con una barra
-  de progreso y vuelve a abrir VoiceLab. Si ejecutas el instalador a mano también detecta la
-  instalación existente y la reemplaza. Se conservan tus voces, ajustes y modelos, y quien ya
-  tenía VoiceLab configurado no vuelve a pasar por el asistente.
+- **Mods.** Nueva pestaña **Mods** para ampliar VoiceLab tú mismo: temas de color, hojas de
+  estilo, escenas (voz + tono + efecto en un clic, con atajo global) y scripts con su propio
+  panel. Se crean dentro de la app, se importan (carpeta o archivo `.vlmod`), se pegan o se
+  instalan desde una galería de ejemplos. Los scripts corren aislados, sin red, y solo hacen
+  lo que les concedes al activarlos. Incluye guía, un mod de ejemplo (`mods/ejemplo-ia`) y una
+  skill para que una IA escriba mods por ti.
+- **Ajustes con muchas más opciones.** Siete grupos: color de acento, tamaño de la interfaz,
+  menos animación, tamaño de fichas y retratos, atajos para silenciar y «Escucharme», abrir
+  carpetas, exportar, importar y restablecer ajustes, iniciar con Windows y avisos de voz.
 
 ## Qué incluye VoiceLab
 

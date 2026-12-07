@@ -1,0 +1,7 @@
+/* Hoja de estilo del mod: se aplica a toda la interfaz mientras el mod está activo.
+   Sin url(), @import ni @font-face: la app los rechaza. Usa las variables de VoiceLab. */
+:root {
+  --r-sm: 4px;
+  --r: 6px;
+  --r-lg: 10px;
+}

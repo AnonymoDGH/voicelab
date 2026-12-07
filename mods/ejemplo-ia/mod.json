@@ -1,0 +1,39 @@
+{
+  "id": "ejemplo-ia",
+  "name": "Ejemplo para IAs",
+  "version": "1.0.0",
+  "author": "VoiceLab",
+  "description": "Mod de referencia: un tema, un estilo, dos escenas con atajo y un panel con medidores, botones y memoria. Cópialo y cámbialo.",
+  "permissions": ["voices", "effects", "engine", "status", "hotkeys", "ui", "appearance"],
+  "style": "style.css",
+  "script": "main.js",
+  "themes": [
+    {
+      "id": "ejemplo-ia",
+      "name": "Ejemplo IA",
+      "hint": "Verde menta sobre azul noche",
+      "base": "medianoche",
+      "dark": true,
+      "vars": {
+        "--bg": "#0c1418",
+        "--surface": "#122028",
+        "--surface-2": "color-mix(in srgb, var(--surface) 90%, white)",
+        "--surface-3": "color-mix(in srgb, var(--surface) 80%, white)",
+        "--line": "color-mix(in srgb, var(--surface) 82%, white)",
+        "--line-strong": "color-mix(in srgb, var(--surface) 62%, white)",
+        "--text": "#e6f4ef",
+        "--text-2": "#9db8b0",
+        "--text-3": "#68857c",
+        "--signal": "#3ee0a8",
+        "--signal-ink": "#04231a",
+        "--signal-soft": "color-mix(in srgb, var(--signal) 14%, transparent)",
+        "--signal-line": "color-mix(in srgb, var(--signal) 55%, transparent)",
+        "--glow": "0 0 22px color-mix(in srgb, var(--signal) 38%, transparent)"
+      }
+    }
+  ],
+  "scenes": [
+    { "id": "locutor", "name": "Locutor", "pitch": -2, "effect": "radio", "denoise": true, "hotkey": "CommandOrControl+Alt+1" },
+    { "id": "cueva", "name": "Cueva", "pitch": -4, "effect": "cave", "denoise": false }
+  ]
+}

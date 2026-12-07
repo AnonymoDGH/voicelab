@@ -14,19 +14,23 @@
   import Clone from "./lib/Clone.svelte";
   import Deck from "./lib/Deck.svelte";
   import Icon from "./lib/Icon.svelte";
+  import ModsView from "./lib/ModsView.svelte";
+  import { ModHost } from "./lib/mods/host.svelte";
   import SettingsView from "./lib/SettingsView.svelte";
   import Setup from "./lib/Setup.svelte";
   import StatusBar from "./lib/StatusBar.svelte";
   import Voices from "./lib/Voices.svelte";
   import { portraitFromFile } from "./lib/portrait";
-  import { applyTheme } from "./theme";
+  import type { Bridge } from "./lib/mods/host.svelte";
+  import { applyLook, applyTheme } from "./theme";
 
-  type View = "voices" | "clone" | "settings";
+  type View = "voices" | "clone" | "mods" | "settings";
 
   let api = $state<Api | null>(null);
   let ov = $state<Overview | null>(null);
   let live = $state<LiveStatus | null>(null);
   let info = $state<LiveInfo | null>(null);
+  let host = $state<ModHost | null>(null);
   let view = $state<View>("voices");
   let starting = $state(false);
   let setupOpen = $state(false);
@@ -50,12 +54,20 @@
     info = ov.info;
   }
 
+  /** Theme, accent, motion and zoom from the settings. */
+  function applyAppearance(s: Settings) {
+    applyTheme(s.theme);
+    applyLook(s);
+    void api!.setZoom(s.ui_scale).catch(() => {});
+  }
+
   let lastError: string | null = null;
   async function poll() {
     if (!api) return;
     live = await api.liveStatus();
     if (live.error && live.error !== lastError) notify(live.error, true);
     lastError = live.error;
+    host?.tick();
   }
 
   onMount(() => {
@@ -64,17 +76,25 @@
     (async () => {
       api = await apiPromise;
       await refresh();
-      applyTheme(ov!.settings.theme);
+      applyAppearance(ov!.settings);
       setupOpen = !ov!.settings.setup_done; // first run: configure everything automatically
       if (!ov!.models_ready && !setupOpen) view = "settings";
-      void checkUpdate(false);
+      if (ov!.settings.check_updates) void checkUpdate(false);
       const offEnabled = await api.onEnabledChanged(() => poll());
       const offVoice = await api.onVoiceChanged((id) => {
         ov!.settings.voice = id;
         const v = ov!.voices.find((x) => x.id === id);
-        if (v) notify(`Ahora suenas como ${v.name}`);
+        if (v && ov!.settings.voice_notices) notify(`Ahora suenas como ${v.name}`);
       });
-      unlisten = () => (offEnabled(), offVoice());
+      const offFlags = await api.onFlagsChanged(async () => {
+        await refresh();
+        await poll();
+      });
+      const offHotkey = await api.onModHotkey((accel) => host?.hotkeyPressed(accel));
+      unlisten = () => (offEnabled(), offVoice(), offFlags(), offHotkey());
+      host = new ModHost(bridge);
+      void host.load().catch((e) => notify(`No se pudieron cargar los mods: ${e}`, true));
+      if (ov!.settings.auto_start && ov!.models_ready && ov!.settings.voice && !ov!.running && !setupOpen) void power();
       const loop = async () => {
         if (stop) return;
         await poll();
@@ -121,11 +141,11 @@
     await api.setVoice(id);
     ov.settings.voice = id;
     const v = ov.voices.find((x) => x.id === id);
-    if (v && running) notify(`Ahora suenas como ${v.name}`);
+    if (v && running && ov.settings.voice_notices) notify(`Ahora suenas como ${v.name}`);
   }
 
   async function deleteVoice(v: VoiceInfo) {
-    if (!confirm(`¿Borrar la voz «${v.name}»? No se puede deshacer.`)) return;
+    if (ov!.settings.confirm_delete && !confirm(`¿Borrar la voz «${v.name}»? No se puede deshacer.`)) return;
     try {
       await api!.deleteVoice(v.id);
       await refresh();
@@ -176,10 +196,40 @@
   }
 
   async function saveSettings(s: Settings) {
+    const zoomChanged = s.ui_scale !== ov!.settings.ui_scale;
     await api!.updateSettings(s);
     ov!.settings = s;
+    applyLook(s);
+    if (zoomChanged) void api!.setZoom(s.ui_scale).catch(() => {});
     if (running) info = (await api!.overview()).info;
   }
+
+  /** What mods are allowed to do to the app, and what the settings screens do through it. */
+  const bridge: Bridge = {
+    get api() {
+      return api!;
+    },
+    version: () => ov!.version,
+    settings: () => ov!.settings,
+    voices: () => ov!.voices,
+    live: () => live,
+    info: () => info,
+    saveSettings: (s) => saveSettings(s),
+    selectVoice: (id) => selectVoice(id),
+    setFx: (patch) => setFx(patch),
+    start: async () => {
+      if (!running) await power();
+    },
+    stop: async () => {
+      if (running) await power();
+    },
+    setFlag: (flags) => setFlag(flags),
+    notify: (text, bad) => notify(text, bad),
+    setTheme: (id) => {
+      applyTheme(id);
+      void saveSettings({ ...ov!.settings, theme: id });
+    },
+  };
 
   // Effects apply live; the slider saves on release, not on every step.
   let fxTimer: ReturnType<typeof setTimeout> | undefined;
@@ -209,6 +259,7 @@
   const tabs: { id: View; label: string }[] = [
     { id: "voices", label: "Voces" },
     { id: "clone", label: "Clonar" },
+    { id: "mods", label: "Mods" },
     { id: "settings", label: "Ajustes" },
   ];
 </script>
@@ -247,6 +298,13 @@
         onDenoise={(v) => setFx({ denoise: v })}
         onEffect={(e) => setFx({ effect: e })}
         onPitch={(p, commit) => setFx({ pitch: p }, commit)}
+        scenes={host?.scenes ?? []}
+        widgets={(host?.entries ?? []).flatMap((e) => {
+          const tree = host?.runtime[e.id]?.deck;
+          return tree ? [{ id: e.id, name: e.manifest?.name ?? e.id, tree }] : [];
+        })}
+        onScene={(sc) => host?.runScene(sc).catch((e) => notify(String(e), true))}
+        onFire={(id, fn, v) => host?.fire(id, fn, v)}
       />
 
       <main>
@@ -287,14 +345,27 @@
             onDelete={deleteVoice}
             onPortrait={setPortrait}
             onClone={() => (view = "clone")}
+            tileSize={ov.settings.tile_size}
+            showPortraits={ov.settings.show_portraits}
           />
         {:else if view === "clone"}
           <Clone {api} modelsReady={ov.models_ready} onCreated={voiceCreated} />
+        {:else if view === "mods"}
+          {#if host}
+            <ModsView {api} {host} voices={ov.voices} {notify} />
+          {/if}
         {:else}
           <SettingsView
             {api}
             overview={ov}
+            modThemes={host?.themes ?? []}
             onSave={saveSettings}
+            onReplace={(next) => {
+              ov!.settings = next;
+              applyAppearance(next);
+            }}
+            onMods={() => (view = "mods")}
+            {notify}
             onModelsReady={() => refresh().then(() => notify("Modelos listos"))}
             onSetup={() => (setupOpen = true)}
             {update}
