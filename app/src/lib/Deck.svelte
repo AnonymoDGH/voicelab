@@ -1,6 +1,9 @@
 <script lang="ts">
   import type { Effect, LiveInfo, LiveStatus, Settings, VoiceInfo } from "./api";
   import FxPanel from "./FxPanel.svelte";
+  import type { SceneItem } from "./mods/host.svelte";
+  import ModView from "./mods/ModView.svelte";
+  import type { Widget } from "./mods/widgets";
   import LedMeter from "./LedMeter.svelte";
   import Portrait from "./Portrait.svelte";
   import Switch from "./Switch.svelte";
@@ -20,6 +23,10 @@
     onDenoise,
     onEffect,
     onPitch,
+    scenes = [],
+    widgets = [],
+    onScene = () => {},
+    onFire = () => {},
   }: {
     running: boolean;
     starting: boolean;
@@ -34,6 +41,12 @@
     onDenoise: (v: boolean) => void;
     onEffect: (e: Effect) => void;
     onPitch: (semitones: number, commit: boolean) => void;
+    /** Scenes that mods bring: one click sets voice, tone and effect. */
+    scenes?: SceneItem[];
+    /** Blocks that mods draw in this column. */
+    widgets?: { id: string; name: string; tree: Widget }[];
+    onScene?: (s: SceneItem) => void;
+    onFire?: (modId: string, fn: number | null, value?: unknown) => void;
   } = $props();
 
   const modeName = { "40ms": "Rápido", "120ms": "Calidad", ultra: "Ultra" };
@@ -127,6 +140,22 @@
   </div>
 
   <FxPanel effect={settings.effect} pitch={settings.pitch} {onEffect} {onPitch} />
+
+  {#if scenes.length}
+    <div class="mods">
+      <span class="label">Escenas</span>
+      <div class="scenes">
+        {#each scenes as sc (sc.key)}
+          <button class="scene mono" title="Mod: {sc.modName}" onclick={() => onScene(sc)}>{sc.scene.name}</button>
+        {/each}
+      </div>
+    </div>
+  {/if}
+  {#each widgets as w (w.id)}
+    <div class="mods" title="Mod: {w.name}">
+      <ModView tree={w.tree} fire={(fn, v) => onFire(w.id, fn, v)} />
+    </div>
+  {/each}
 </aside>
 
 <style>
@@ -336,5 +365,22 @@
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 6px;
+  }
+  .mods {
+    display: grid;
+    gap: 8px;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-lg);
+    background: var(--surface-2);
+  }
+  .scenes {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .scene {
+    padding: 5px 10px;
+    font-size: 12px;
   }
 </style>

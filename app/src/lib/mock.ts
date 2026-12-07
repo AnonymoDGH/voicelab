@@ -1,6 +1,9 @@
 // Browser-only stand-in for the Rust backend (UI preview and tests).
 import type {
   Api,
+  HotkeyError,
+  ModBundle,
+  ModEntry,
   BenchOutcome,
   BenchStat,
   LiveStatus,
@@ -140,7 +143,35 @@ export function mockApi(): Api {
     pitch: 0,
     voice_hotkeys: true,
     setup_done: !params.has("setup"), // ?setup opens the automatic setup, as on a first run
+    auto_start: false,
+    check_updates: true,
+    confirm_delete: true,
+    voice_notices: true,
+    accent: "",
+    ui_scale: 100,
+    reduce_motion: false,
+    show_portraits: true,
+    tile_size: "medium",
+    hotkey_mute: "",
+    hotkey_monitor: "",
+    mods_enabled: JSON.parse(localStorage.getItem("voicelab.mock.enabled") ?? "{}"),
   };
+  const DEFAULTS = { ...settings, mods_enabled: {} };
+
+  // Mods live in localStorage so the preview keeps them across reloads.
+  const MODS_KEY = "voicelab.mock.mods";
+  const loadMods = (): Record<string, ModBundle> => {
+    try {
+      return JSON.parse(localStorage.getItem(MODS_KEY) ?? "{}");
+    } catch {
+      return {};
+    }
+  };
+  const saveMods = (m: Record<string, ModBundle>) => localStorage.setItem(MODS_KEY, JSON.stringify(m));
+  const entryOf = (b: ModBundle): ModEntry => ({ id: b.manifest.id, manifest: b.manifest, error: null });
+  const hotkeyListeners = new Set<(accel: string) => void>();
+  // Preview helper: press a mod's global shortcut from the console.
+  (window as unknown as { __vlHotkey: (a: string) => void }).__vlHotkey = (a) => hotkeyListeners.forEach((cb) => cb(a));
   let running = false;
   let micCalls = 0;
   let enabled = true;
@@ -231,6 +262,7 @@ export function mockApi(): Api {
     },
     async updateSettings(s) {
       Object.assign(settings, s);
+      localStorage.setItem("voicelab.mock.enabled", JSON.stringify(settings.mods_enabled));
     },
     async cloneFromFile(path, name, description) {
       await wait(1200);
@@ -331,6 +363,66 @@ export function mockApi(): Api {
       await wait(1500);
       throw new Error("En el navegador no hay instalador: es solo una vista previa.");
     },
+    async modsList() {
+      return Object.values(loadMods()).map(entryOf);
+    },
+    async modRead(id, file) {
+      const text = loadMods()[id]?.files[file];
+      if (text === undefined) throw new Error(`falta el archivo «${file}»`);
+      return text;
+    },
+    async modInstall(text) {
+      let b: ModBundle;
+      try {
+        b = JSON.parse(text);
+      } catch {
+        throw new Error("no es un mod de VoiceLab: el texto no es JSON");
+      }
+      if (b?.vlmod !== 1 || !b.manifest || !/^[a-z0-9][a-z0-9-]{0,39}$/.test(b.manifest.id ?? "")) throw new Error("no es un mod de VoiceLab: falta vlmod o un id válido");
+      b.files ??= {};
+      const mods = loadMods();
+      mods[b.manifest.id] = b;
+      saveMods(mods);
+      return entryOf(b);
+    },
+    async modBundle(id) {
+      const b = loadMods()[id];
+      if (!b) throw new Error("mod no válido");
+      return b;
+    },
+    async modImportFile() {
+      throw new Error("En el navegador no se pueden importar archivos: usa «Pegar código».");
+    },
+    async modExportFile() {},
+    async modDelete(id) {
+      const mods = loadMods();
+      delete mods[id];
+      saveMods(mods);
+      localStorage.removeItem(`voicelab.mock.data.${id}`);
+    },
+    async modStorageLoad(id) {
+      return localStorage.getItem(`voicelab.mock.data.${id}`) ?? "{}";
+    },
+    async modStorageSave(id, json) {
+      localStorage.setItem(`voicelab.mock.data.${id}`, json);
+    },
+    async modSetHotkeys(): Promise<HotkeyError[]> {
+      return [];
+    },
+    pickFile: async () => null,
+    pickSavePath: async () => null,
+    openFolder: async () => {},
+    settingsExport: async () => {},
+    settingsImport: async () => ({ ...settings }),
+    async settingsReset() {
+      Object.assign(settings, { ...DEFAULTS, voice: settings.voice, setup_done: true, mods_enabled: settings.mods_enabled });
+      return { ...settings };
+    },
+    async setZoom(percent) {
+      (document.body.style as CSSStyleDeclaration & { zoom: string }).zoom = String(percent / 100);
+    },
+    onModHotkey: async (cb) => (hotkeyListeners.add(cb), () => hotkeyListeners.delete(cb)),
+    onFlagsChanged: async () => () => {},
     pickAudioFile: async () => "C:\\Users\\tu\\Música\\mi_referencia.wav",
     openUrl: async (url) => void window.open(url, "_blank"),
     onEnabledChanged: async () => () => {},

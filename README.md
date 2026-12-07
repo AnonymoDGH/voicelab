@@ -117,6 +117,19 @@ oscuro de Windows.
   </tr>
 </table>
 
+## Ajustes y mods
+
+**Ajustes** tiene siete grupos: General, Apariencia (tema, color de acento, tamaño de la interfaz,
+menos animación), Audio, Motor, Atajos (incluye silenciar y «Escucharme»), Datos (carpetas,
+exportar, importar y restablecer) y Acerca de.
+
+La pestaña **Mods** te deja ampliar VoiceLab tú mismo: temas, hojas de estilo, escenas con atajo
+global (voz + tono + efecto en un clic) y scripts con su propio panel. Se crean en la app
+(**Crear**), se importan (carpeta o archivo `.vlmod`) o se instalan desde la galería. Los scripts
+corren aislados y solo hacen lo que concedes al activarlos. Guía en la propia pestaña; ejemplo
+completo en [`mods/ejemplo-ia/`](mods/ejemplo-ia) y skill para IAs en
+[`.claude/skills/voicelab-mods`](.claude/skills/voicelab-mods/SKILL.md).
+
 ## Clonar una voz
 
 <img src="docs/images/clonar.webp" alt="Pantalla Clonar una voz con tres pasos: audio de referencia, nombre y permiso" width="100%">

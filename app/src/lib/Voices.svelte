@@ -11,6 +11,8 @@
     onDelete,
     onPortrait,
     onClone,
+    tileSize = "medium",
+    showPortraits = true,
   }: {
     voices: VoiceInfo[];
     selected: string | null;
@@ -20,6 +22,8 @@
     /** A picked image file to use as the voice's picture, or null to remove the user's own. */
     onPortrait: (v: VoiceInfo, file: File | null) => void;
     onClone: () => void;
+    tileSize?: "small" | "medium" | "large";
+    showPortraits?: boolean;
   } = $props();
 
   type Filter = "all" | "mine" | "builtin";
@@ -93,7 +97,7 @@
     </div>
   </header>
 
-  <div class="grid">
+  <div class="grid" style="--tile-min:{{ small: 140, medium: 178, large: 230 }[tileSize]}px">
     {#each shown as { v, slot } (v.id)}
       {@const active = v.id === selected}
       <div
@@ -108,7 +112,7 @@
         title={v.source ? `Origen: ${v.source}${v.license ? ` · ${v.license}` : ""}` : v.name}
       >
         <div class="screen">
-          <Portrait src={v.portrait} name={v.name} lit={active} />
+          <Portrait src={showPortraits ? v.portrait : null} name={v.name} lit={active} />
           <span class="slot mono">{String(slot).padStart(2, "0")}</span>
           {#if active}
             <span class="tag on mono">{live ? "En uso" : "Elegida"}</span>
@@ -254,7 +258,7 @@
   }
   .grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(178px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(var(--tile-min, 178px), 1fr));
     gap: 12px;
   }
   .tile {

@@ -8,6 +8,8 @@
     "dialog:allow-open",
     "opener:allow-open-url",
     "global-shortcut:allow-register",
-    "global-shortcut:allow-unregister"
+    "global-shortcut:allow-unregister",
+    "dialog:allow-save",
+    "core:webview:allow-set-webview-zoom"
   ]
 }
