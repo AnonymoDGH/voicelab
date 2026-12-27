@@ -129,15 +129,26 @@ impl Bwe {
     /// A whole 16 kHz clip -> 48 kHz full band, time-aligned with the input.
     pub fn extend_clip(&mut self, wav16: &[f32]) -> Result<Vec<f32>> {
         let mut up = StreamResampler::new(SAMPLE_RATE, OUTPUT_RATE)?;
-        let mut x48 = Vec::new();
-        up.push(wav16, &mut x48);
-        up.push(&[0.0; SAMPLE_RATE as usize / 10], &mut x48); // flush the resampler
+        // Bound intermediate spectra and the ONNX arena regardless of clip length.
+        // Keep one continuous resampler and BWE state across the one-second batches.
         self.reset();
-        let mut out = Vec::new();
-        self.process(&x48, &mut out)?;
-        self.process(&vec![0.0; self.latency_samples() + self.hop], &mut out)?;
         let n = wav16.len() * (OUTPUT_RATE / SAMPLE_RATE) as usize;
-        Ok(out.into_iter().skip(up.delay()).take(n).collect())
+        let mut out = Vec::with_capacity(n + OUTPUT_RATE as usize / 10 + self.hop);
+        if n == 0 {
+            return Ok(out);
+        }
+        let mut x48 = Vec::with_capacity(OUTPUT_RATE as usize);
+        let flush = [0.0; SAMPLE_RATE as usize / 10];
+        for chunk in wav16.chunks(SAMPLE_RATE as usize).chain([flush.as_slice()]) {
+            x48.clear();
+            up.push(chunk, &mut x48);
+            self.process(&x48, &mut out)?;
+        }
+        self.process(&vec![0.0; self.latency_samples() + self.hop], &mut out)?;
+        anyhow::ensure!(out.len() >= n + up.delay(), "short BWE output");
+        out.drain(..up.delay());
+        out.truncate(n);
+        Ok(out)
     }
 
     /// Feed 48 kHz band-limited samples; appends the finished full-band samples to `out`.

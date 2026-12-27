@@ -582,7 +582,7 @@ export class ModHost {
       input_db: st ? dbOf(st.input_peak) : -100,
       output_db: st ? dbOf(st.output_peak) : -100,
       cpu: st ? Math.round(st.load * 100) : 0,
-      latency_ms: Math.round(this.#bridge.info()?.latency_ms ?? 0),
+      latency_ms: Math.round((this.#bridge.info()?.latency_ms ?? 0) + (st?.extra_latency_ms ?? 0)),
       gate_open: st?.gate_open ?? false,
     };
   }

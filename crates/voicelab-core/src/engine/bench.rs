@@ -43,6 +43,10 @@ pub struct BenchStat {
     pub block_ms: f32,
     pub p50_ms: f32,
     pub p99_ms: f32,
+    #[serde(default)]
+    pub max_ms: f32,
+    #[serde(default)]
+    pub late_blocks: usize,
     /// Total processing time over total audio time (1.0 = exactly real time).
     pub rtf: f32,
     /// p99 over block: the share of each block's time the slowest steps take.
@@ -66,9 +70,10 @@ pub fn bench_variant(models: &ModelDir, variant: Variant, threads: usize, wav: &
         false => None,
     };
     let block = vc.block_samples();
-    let (mut x48, mut y48) = (Vec::new(), Vec::new());
+    let (mut out, mut x48, mut y48) = (Vec::new(), Vec::new(), Vec::new());
     let mut step = |vc: &mut StreamingVc, chunk: &[f32]| -> Result<()> {
-        let out = vc.process(chunk)?;
+        out.clear();
+        vc.process_into(chunk, &mut out)?;
         if let Some((up, bwe)) = &mut ultra {
             x48.clear();
             up.push(&out, &mut x48);
@@ -80,7 +85,7 @@ pub fn bench_variant(models: &ModelDir, variant: Variant, threads: usize, wav: &
     for chunk in wav.chunks(block).take(4) {
         step(&mut vc, chunk)?; // warm-up: the first runs allocate and page in the models
     }
-    vc.reset();
+    // Continue with warm caches in all stages, including the resampler and BWE.
     let mut times: Vec<f32> = wav
         .chunks_exact(block)
         .map(|chunk| {
@@ -90,21 +95,30 @@ pub fn bench_variant(models: &ModelDir, variant: Variant, threads: usize, wav: &
         .collect::<Result<_>>()?;
     let total: f32 = times.iter().sum();
     times.sort_by(f32::total_cmp);
-    let pct = |p: f32| times[((times.len() - 1) as f32 * p) as usize];
+    let pct = |p| percentile(&times, p);
     let block_ms = ms(block);
-    let bwe_ms = ultra.as_ref().map_or(0.0, |(_, b)| b.latency_samples() as f32 * 1000.0 / bwe::OUTPUT_RATE as f32);
-    let load = pct(0.99) / block_ms;
+    let bwe_ms = ultra
+        .as_ref()
+        .map_or(0.0, |(up, b)| (up.delay() + b.latency_samples()) as f32 * 1000.0 / bwe::OUTPUT_RATE as f32);
+    let load = pct(99) / block_ms;
     Ok(BenchStat {
         variant,
         threads,
         block_ms,
-        p50_ms: pct(0.5),
-        p99_ms: pct(0.99),
+        p50_ms: pct(50),
+        p99_ms: pct(99),
+        max_ms: pct(100),
+        late_blocks: times.iter().filter(|&&ms| ms > block_ms).count(),
         rtf: total / (times.len() as f32 * block_ms),
         load,
         verdict: Verdict::of(load),
         latency_ms: ms(vc.algorithmic_latency_samples()) + bwe_ms,
     })
+}
+
+// Nearest rank: short tests must not discard the slowest block.
+fn percentile(sorted: &[f32], p: usize) -> f32 {
+    sorted[(sorted.len() * p).div_ceil(100) - 1]
 }
 
 /// Deterministic voice-like test signal (harmonics with a wandering pitch + noise bursts).
@@ -130,6 +144,14 @@ pub fn synthetic_speechlike(n: usize) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_benchmark_keeps_the_worst_block() {
+        let mut t = vec![12.0; 25];
+        t[24] = 180.0;
+        assert_eq!(percentile(&t, 99), 180.0);
+        assert_eq!(percentile(&t, 50), 12.0);
+    }
 
     #[test]
     fn verdict_thresholds() {

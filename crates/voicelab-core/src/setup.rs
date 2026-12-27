@@ -45,9 +45,9 @@ impl Hardware {
         }
     }
 
-    /// Threads the engine may use: one core stays free for the call, the game and Windows.
+    /// Automatic thread budget: leave one physical core free when possible.
     pub fn max_threads(&self) -> usize {
-        self.physical_cores.saturating_sub(1).clamp(1, 4)
+        self.physical_cores.min(self.logical_cores).saturating_sub(1).clamp(1, 4)
     }
 }
 
@@ -73,11 +73,10 @@ fn cost_vs_quality(v: Variant) -> f32 {
     }
 }
 
-/// Thread counts worth trying for a mode. Ultra runs two models side by side and is never
-/// tested with one thread.
+/// Keep Ultra a manual choice when the automatic budget is only one thread.
 fn thread_options(v: Variant, max_threads: usize) -> std::ops::RangeInclusive<usize> {
     match v {
-        Variant::Ultra => 2..=max_threads.max(2),
+        Variant::Ultra => 2..=max_threads,
         _ => 1..=max_threads,
     }
 }
@@ -510,6 +509,8 @@ mod tests {
             block_ms,
             p50_ms: load * block_ms * 0.7,
             p99_ms: load * block_ms,
+            max_ms: load * block_ms,
+            late_blocks: 0,
             rtf: load * 0.7,
             load,
             verdict: Verdict::of(load),
@@ -541,6 +542,12 @@ mod tests {
         )
         .unwrap();
         (results, ran)
+    }
+
+    #[test]
+    fn dual_core_leaves_room_for_the_call() {
+        let (_, ran) = run_plan(1, &[(Variant::Quality, 1, 0.3), (Variant::LowLatency, 1, 0.45)]);
+        assert_eq!(ran, [(Variant::Quality, 1), (Variant::LowLatency, 1)]);
     }
 
     #[test]

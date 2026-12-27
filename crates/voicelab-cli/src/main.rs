@@ -304,13 +304,15 @@ fn describe(b: &BenchStat) -> String {
         Verdict::TooSlow => "NO llega a tiempo real",
     };
     format!(
-        "{:<6} {} hilo(s) | bloque {:>3.0} ms | RTF {:.3} | p50 {:.1} ms, p99 {:.1} ms | latencia del modelo ~{:.0} ms + proceso p99 | {verdict}",
+        "{:<6} {} hilo(s) | bloque {:>3.0} ms | RTF {:.3} | p50 {:.1} ms, p99 {:.1} ms, máximo {:.1} ms, {} fuera de plazo | latencia del modelo ~{:.0} ms + proceso p99 | {verdict}",
         b.variant.key(),
         b.threads,
         b.block_ms,
         b.rtf,
         b.p50_ms,
         b.p99_ms,
+        b.max_ms,
+        b.late_blocks,
         b.latency_ms,
     )
 }

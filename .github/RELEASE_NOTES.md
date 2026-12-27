@@ -8,8 +8,8 @@ Cambiador de voz con IA en tiempo real, solo con la CPU.
    pulsa *Más información → Ejecutar de todas formas*.
    **¿Ya tienes VoiceLab?** Dentro de la app, **Actualizar** hace todo solo; o ejecuta el
    instalador encima: detecta la instalación y la actualiza sin tocar tus voces ni tus ajustes.
-3. Abre VoiceLab: la primera vez el asistente descarga los modelos de IA (~800 MB) desde este
-   mismo release, mide tu PC y calibra el micrófono. Al actualizar no se vuelve a bajar nada.
+3. Abre VoiceLab: la primera vez el asistente descarga los modelos de IA (~720 MB) desde este
+   mismo release, mide tu PC y calibra el micrófono. Si actualizas, los modelos anteriores siguen siendo compatibles.
 4. Elige una voz, pulsa **EN VIVO** y en Discord/OBS elige **CABLE Output** como micrófono.
 
 ## Archivos
@@ -22,23 +22,13 @@ Cambiador de voz con IA en tiempo real, solo con la CPU.
 
 Con la línea de comandos: `voicelab download-models`, después `voicelab bench` y `voicelab run --voice carlos`.
 
-## Cambios en esta versión
+## Cambios en la versión 0.3.1
 
-- **Mods.** Nueva pestaña **Mods** para ampliar VoiceLab tú mismo: temas de color, hojas de
-  estilo, escenas (voz + tono + efecto en un clic, con atajo global) y scripts con su propio
-  panel. Se crean dentro de la app, se importan (carpeta o archivo `.vlmod`), se pegan o se
-  instalan desde una galería de ejemplos. Los scripts corren aislados, sin red, y solo hacen
-  lo que les concedes al activarlos. Incluye guía, un mod de ejemplo (`mods/ejemplo-ia`) y una
-  skill para que una IA escriba mods por ti.
-- **Ajustes con muchas más opciones.** Siete grupos: color de acento, tamaño de la interfaz,
-  menos animación, tamaño de fichas y retratos, atajos para silenciar y «Escucharme», abrir
-  carpetas, exportar, importar y restablecer ajustes, iniciar con Windows y avisos de voz.
+- **Menos trabajo en silencio.** La IA descansa cuando la puerta lleva cerrada y el nivel se mantiene bajo. El motor conserva el contexto para reanudar la voz y reutiliza memoria entre bloques.
+- **Portátiles de dos núcleos.** El asistente reserva un núcleo cuando puede. Ultra queda disponible en Ajustes y respeta el número de hilos elegido.
+- **Carga y latencia.** La carga incluye la reducción de ruido, Ultra, los efectos y las salidas. La prueba indica el tiempo máximo y los bloques fuera de plazo.
+- **Archivos completos.** Se conserva el final de las grabaciones. La extensión a 48 kHz procesa lotes de un segundo para reducir el uso de memoria.
+- **Modelos más pequeños.** Los nuevos grafos DiT conservan la precisión FP32.
+- **Inicio de audio.** Se comprueba que los dispositivos arranquen y se liberan si falla el inicio del motor.
 
-## Qué incluye VoiceLab
-
-- Conversión de voz en streaming con MeanVC2 sobre ONNX Runtime: modos Rápido (~225 ms), Calidad (~305 ms)
-  y Ultra (~375 ms, 48 kHz).
-- Clonado de voz desde un archivo o grabándote (10–20 s).
-- 16 voces incluidas con retrato, efectos, reducción de ruido, seis temas y atajos globales.
-
-Si algo falla, abre un issue con la salida de `voicelab devices` y `voicelab bench`.
+Si encuentras un problema, abre un issue con la salida de `voicelab devices` y `voicelab bench`.

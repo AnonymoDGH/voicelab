@@ -85,7 +85,11 @@ fn pipeline(variant: Variant, file: &str) {
     vc.set_speaker(&f.f32("spk")).unwrap();
     replay_noise(&mut vc, f.f32("noise"));
     vc.trace = Some(Trace::default());
-    let out = vc.convert_clip(&f.f32("input")).unwrap();
+    // Golden fixtures describe streaming output before the file-only flush.
+    let mut out = Vec::new();
+    for chunk in f.f32("input").chunks(2560) {
+        vc.process_into(chunk, &mut out).unwrap();
+    }
     let trace = vc.trace.take().unwrap();
 
     let bn_err = max_abs(&trace.bn, &f.f32("bn"));
@@ -179,4 +183,54 @@ fn block_size_does_not_change_output() {
             assert!(err < 1e-3, "{variant:?}: block size changed output by {err}");
         }
     }
+}
+
+#[test]
+fn files_flush_short_and_unaligned_tails_and_keep_the_streaming_prefix() {
+    let Some(models) = models() else { return };
+    for v in [Variant::Quality, Variant::LowLatency, Variant::Ultra] {
+        let f = Fixture::load(&format!("golden_{}.safetensors", v.key()));
+        let x = f.f32("input");
+        let mut vc = StreamingVc::new(&models, v, 1).unwrap();
+        vc.set_speaker(&f.f32("spk")).unwrap();
+        for n in [0, 1, 1600, 2559, 2560, 32000] {
+            let y = vc.convert_clip(&x[..n]).unwrap();
+            assert_eq!(y.len(), n);
+            assert!(y.iter().all(|s| s.is_finite()));
+        }
+        let seed = voicelab_core::engine::vc::gaussian_noise;
+        vc.reset();
+        vc.set_noise_source(seed(42));
+        let mut prefix = Vec::new();
+        for b in x.chunks(2560) {
+            vc.process_into(b, &mut prefix).unwrap();
+        }
+        vc.set_noise_source(seed(42));
+        let y = vc.convert_clip(&x).unwrap();
+        assert_eq!(prefix, &y[..prefix.len()]);
+        assert!(rms(&y[prefix.len()..]) > 1e-5);
+    }
+}
+
+#[test]
+fn bwe_batches_preserve_length_and_spectrum() {
+    let Some(models) = models() else { return };
+    let mut bwe = Bwe::new(&models, 1).unwrap();
+    assert!(bwe.extend_clip(&[]).unwrap().is_empty());
+    let x = Fixture::load("golden_120ms.safetensors").f32("input");
+    let x = &x[..24013];
+    let y = bwe.extend_clip(x).unwrap();
+    assert_eq!(y.len(), x.len() * 3);
+    let mut up = voicelab_core::dsp::stream_resample::StreamResampler::new(16000, 48000).unwrap();
+    let mut samples = Vec::new();
+    up.push(x, &mut samples);
+    up.push(&[0.; 1600], &mut samples);
+    bwe.reset();
+    let mut reference = Vec::new();
+    bwe.process(&samples, &mut reference).unwrap();
+    bwe.process(&vec![0.; bwe.latency_samples() + 80], &mut reference).unwrap();
+    let reference = &reference[up.delay()..up.delay() + y.len()];
+    let diff: Vec<_> = y.iter().zip(reference).map(|(a, b)| a - b).collect();
+    let snr = 20. * (rms(reference) / rms(&diff).max(1e-12)).log10();
+    assert!(snr > 30.0, "batching SNR {snr}");
 }

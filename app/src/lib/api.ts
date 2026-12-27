@@ -169,6 +169,9 @@ export interface Stats {
   output_peak: number;
   process_ms: number;
   process_ms_peak: number;
+  late_blocks: number;
+  sleeping: boolean;
+  extra_latency_ms: number;
   block_ms: number;
   load: number;
   output_buffer_ms: number;
@@ -222,6 +225,8 @@ export interface BenchStat {
   block_ms: number;
   p50_ms: number;
   p99_ms: number;
+  max_ms: number;
+  late_blocks: number;
   rtf: number;
   load: number;
   verdict: Verdict;

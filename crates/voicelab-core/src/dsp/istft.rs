@@ -13,6 +13,8 @@ pub struct Istft {
     spectrum: Vec<Complex32>,
     scratch: Vec<Complex32>,
     frame: Vec<f32>,
+    signal: Vec<f32>,
+    envelope: Vec<f32>,
 }
 
 impl Istft {
@@ -28,6 +30,8 @@ impl Istft {
             spectrum: ifft.make_input_vec(),
             scratch: ifft.make_scratch_vec(),
             frame: ifft.make_output_vec(),
+            signal: Vec::new(),
+            envelope: Vec::new(),
             ifft,
         }
     }
@@ -39,11 +43,28 @@ impl Istft {
     /// `real`/`imag` are `[bins, frames]` row-major (the Vocos ONNX output layout).
     /// Returns `hop * (frames - 1)` samples.
     pub fn process(&mut self, real: &[f32], imag: &[f32], frames: usize) -> Vec<f32> {
+        let mut out = Vec::new();
+        self.process_into(real, imag, frames, &mut out);
+        out
+    }
+
+    pub(crate) fn process_into(&mut self, real: &[f32], imag: &[f32], frames: usize, out: &mut Vec<f32>) {
         let (n_fft, hop, bins) = (self.n_fft, self.hop, self.bins());
         assert_eq!(real.len(), bins * frames);
         let total = n_fft + hop * (frames - 1);
-        let mut y = vec![0.0f32; total];
-        let mut env = vec![0.0f32; total];
+        let (y, env) = (&mut self.signal, &mut self.envelope);
+        y.clear();
+        y.resize(total, 0.0);
+        // With fixed hop and window only the number of frames changes the envelope.
+        if env.len() != total {
+            env.clear();
+            env.resize(total, 0.0);
+            for t in 0..frames {
+                for (i, w) in self.window.iter().enumerate() {
+                    env[t * hop + i] += w * w;
+                }
+            }
+        }
         let scale = 1.0 / n_fft as f32;
         for t in 0..frames {
             for b in 0..bins {
@@ -59,10 +80,10 @@ impl Istft {
             for i in 0..n_fft {
                 let w = self.window[i];
                 y[off + i] += self.frame[i] * scale * w;
-                env[off + i] += w * w;
             }
         }
         let pad = n_fft / 2;
-        (pad..total - pad).map(|i| y[i] / env[i]).collect()
+        out.clear();
+        out.extend((pad..total - pad).map(|i| y[i] / env[i]));
     }
 }

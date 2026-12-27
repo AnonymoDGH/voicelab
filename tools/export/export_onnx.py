@@ -22,6 +22,8 @@ from voicelab_export.paths import BWE_CONFIG, BWE_FILE, SPEAKER_FILE, ULTRA_STEP
 from voicelab_export.reference import load_vc_model
 from voicelab_export.speaker import load_speaker_encoder
 
+from compact_dit import compact_dit
+
 OPSET = 17
 
 
@@ -134,6 +136,7 @@ def export_variant(out: Path, manifest: dict, name: str, v, steps: int = 2, dit_
     }
     dit_path = out / f"dit_{name}.onnx"
     export(step, tuple(dit_feeds.values()), dit_path, list(dit_feeds), ["mel", "kv_out"])
+    compact_dit(dit_path)
     check(dit_path, step, dit_feeds, 1e-3)
     check(dit_path, step, {**dit_feeds, "kv_valid": torch.tensor(0, dtype=torch.int64)}, 1e-3)
 

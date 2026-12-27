@@ -107,6 +107,9 @@ pub struct Stats {
     /// or Windows microphone privacy blocking the app). A real microphone always has noise.
     pub input_silent: AtomicBool,
     pub blocks: AtomicU64,
+    pub late_blocks: AtomicU64,
+    pub sleeping: AtomicBool,
+    pub extra_latency_ms: AtomicF32,
     pub overruns: AtomicU64,
     pub underruns: AtomicU64,
     /// Glitches reported by the OS audio stack (WASAPI xruns); not fatal.
@@ -126,6 +129,9 @@ pub struct StatsSnapshot {
     pub gate_open: bool,
     pub input_silent: bool,
     pub blocks: u64,
+    pub late_blocks: u64,
+    pub sleeping: bool,
+    pub extra_latency_ms: f32,
     pub overruns: u64,
     pub underruns: u64,
     pub xruns: u64,
@@ -149,6 +155,9 @@ impl Stats {
             gate_open: self.gate_open.load(Ordering::Relaxed),
             input_silent: self.input_silent.load(Ordering::Relaxed),
             blocks: self.blocks.load(Ordering::Relaxed),
+            late_blocks: self.late_blocks.load(Ordering::Relaxed),
+            sleeping: self.sleeping.load(Ordering::Relaxed),
+            extra_latency_ms: self.extra_latency_ms.load(),
             overruns: self.overruns.load(Ordering::Relaxed),
             underruns: self.underruns.load(Ordering::Relaxed),
             xruns: self.xruns.load(Ordering::Relaxed),
@@ -162,6 +171,7 @@ struct Ultra {
     up: StreamResampler,
     bwe: Bwe,
     x48: Vec<f32>,
+    quiet_context: bool,
 }
 
 pub struct Processor {
@@ -169,6 +179,9 @@ pub struct Processor {
     block: usize,
     recent_ms: std::collections::VecDeque<f32>,
     silent_samples: usize,
+    quiet_samples: usize,
+    front_ms: f32,
+    resample_ms: f32,
     denoiser: Denoiser,
     denoising: bool,
     denoised: Vec<f32>,
@@ -205,18 +218,30 @@ impl Processor {
         stats.block_ms.store(block as f32 * 1000.0 / SAMPLE_RATE as f32);
         let out_rate = if bwe.is_some() { bwe::OUTPUT_RATE } else { SAMPLE_RATE };
         let ultra = match bwe {
-            Some(bwe) => Some(Ultra { up: StreamResampler::new(SAMPLE_RATE, out_rate)?, bwe, x48: Vec::new() }),
+            Some(bwe) => Some(Ultra {
+                up: StreamResampler::new(SAMPLE_RATE, out_rate)?,
+                bwe,
+                x48: Vec::new(),
+                quiet_context: false,
+            }),
             None => None,
         };
+        let input = StreamResampler::new(input_rate, SAMPLE_RATE)?;
+        let sinks = sink_rates.iter().map(|&r| StreamResampler::new(out_rate, r)).collect::<Result<Vec<_>>>()?;
+        let resample_ms = input.delay() as f32 * 1000.0 / SAMPLE_RATE as f32
+            + sinks.first().map_or(0.0, |r| r.delay() as f32 * 1000.0 / sink_rates[0] as f32);
         Ok(Self {
             block,
             recent_ms: std::collections::VecDeque::new(),
             silent_samples: 0,
+            quiet_samples: 0,
+            front_ms: 0.0,
+            resample_ms,
             denoiser: Denoiser::new(input_rate),
             denoising: false,
             denoised: Vec::new(),
-            input: StreamResampler::new(input_rate, SAMPLE_RATE)?,
-            sinks: sink_rates.iter().map(|&r| StreamResampler::new(out_rate, r)).collect::<Result<_>>()?,
+            input,
+            sinks,
             pending: Vec::new(),
             out16: Vec::new(),
             ultra,
@@ -259,6 +284,7 @@ impl Processor {
 
     /// Feed device-rate input; appends device-rate output to `outs[i]` for each sink.
     pub fn push(&mut self, input: &[f32], outs: &mut [Vec<f32>]) -> Result<()> {
+        let started = Instant::now();
         let denoise = self.controls.denoise.load(Ordering::Relaxed);
         if denoise && !self.denoising {
             self.denoiser.reset();
@@ -271,53 +297,95 @@ impl Processor {
         } else {
             self.input.push(input, &mut self.pending);
         }
-        while self.pending.len() >= self.block {
-            let block: Vec<f32> = self.pending.drain(..self.block).collect();
-            self.process_block(&block, outs)?;
+        // Charge the microphone processing from all callbacks, including those that
+        // didn't yet complete a block. A backlog can deliver several blocks in one push.
+        self.front_ms += started.elapsed().as_secs_f32() * 1000.0;
+        let count = self.pending.len() / self.block;
+        if count == 0 {
+            return Ok(());
         }
-        Ok(())
+        let front_ms = std::mem::take(&mut self.front_ms) / count as f32;
+        let mut pending = std::mem::take(&mut self.pending);
+        let mut used = 0;
+        let result = pending.chunks_exact(self.block).try_for_each(|block| {
+            used += block.len();
+            let t0 = Instant::now();
+            self.process_block(block, outs)?;
+            self.record_time(front_ms + t0.elapsed().as_secs_f32() * 1000.0);
+            Ok(())
+        });
+        pending.drain(..used);
+        self.pending = pending;
+        result
+    }
+
+    fn record_time(&mut self, ms: f32) {
+        self.stats.process_ms.store(ms);
+        let window = (SAMPLE_RATE as usize).div_ceil(self.block);
+        self.recent_ms.push_back(ms);
+        if self.recent_ms.len() > window {
+            self.recent_ms.pop_front();
+        }
+        self.stats.process_ms_peak.store(self.recent_ms.iter().copied().fold(0.0, f32::max));
+        self.stats.blocks.fetch_add(1, Ordering::Relaxed);
+        if ms > self.stats.block_ms.load() {
+            self.stats.late_blocks.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     fn process_block(&mut self, block: &[f32], outs: &mut [Vec<f32>]) -> Result<()> {
         let c = &self.controls;
         let enabled = c.enabled.load(Ordering::Relaxed);
-        let t0 = Instant::now();
+        let threshold = c.gate_db.load();
+        let level = rms_db(block);
+        // A peak (e.g. a consonant) wakes the model even before RMS opens the gate.
+        // Keep the quiet context and the exact streaming phase: resetting here would
+        // lose a block to lookahead on every wake-up. Never suspend an open gate.
+        let quiet = enabled && threshold > -100.0 && level < threshold && peak(block) < 10.0_f32.powf(threshold / 20.0);
+        self.quiet_samples = if quiet { self.quiet_samples.saturating_add(block.len()) } else { 0 };
+        let sleeping = self.quiet_samples >= SAMPLE_RATE as usize && !self.gate.is_open();
+        self.stats.sleeping.store(sleeping, Ordering::Relaxed);
         self.out16.clear();
-        if enabled {
+        if !enabled {
+            self.out16.extend_from_slice(block);
+        } else if sleeping {
+            self.out16.resize(block.len(), 0.0);
+        } else {
             if !self.was_enabled {
                 self.vc.reset();
             }
-            self.out16.extend(self.vc.process(block)?);
-        } else {
-            self.out16.extend_from_slice(block);
+            self.vc.process_into(block, &mut self.out16)?;
         }
         self.was_enabled = enabled;
-        let ms = t0.elapsed().as_secs_f32() * 1000.0;
-        self.stats.process_ms.store(ms);
-        let window = (SAMPLE_RATE as usize / self.block).max(1); // ~1 s of blocks
-        self.recent_ms.push_back(ms);
-        while self.recent_ms.len() > window {
-            self.recent_ms.pop_front();
-        }
-        self.stats.process_ms_peak.store(self.recent_ms.iter().copied().fold(0.0, f32::max));
-        self.stats.blocks.fetch_add(1, Ordering::Relaxed);
-
         self.silent_samples = if block.iter().all(|&s| s == 0.0) { self.silent_samples + block.len() } else { 0 };
         self.stats.input_silent.store(self.silent_samples >= 3 * SAMPLE_RATE as usize, Ordering::Relaxed);
 
         let gain = if c.muted.load(Ordering::Relaxed) { 0.0 } else { c.output_gain.load() };
-        self.gate.process(rms_db(block), c.gate_db.load(), &mut self.out16);
+        self.gate.process(level, threshold, &mut self.out16);
         self.out.clear();
         match &mut self.ultra {
             Some(u) => {
                 u.x48.clear();
                 u.up.push(&self.out16, &mut u.x48);
-                u.bwe.process(&u.x48, &mut self.out)?;
+                // The bandwidth model can synthesize a faint signal even from
+                // digital silence. Drain its tail once, then keep a silent context
+                // and feed exact zeros to both sinks until the gate opens again.
+                let silent = !self.gate.is_open() && u.x48.iter().all(|&s| s == 0.0);
+                if silent && u.quiet_context {
+                    self.out.resize(u.x48.len(), 0.0);
+                } else {
+                    u.bwe.process(&u.x48, &mut self.out)?;
+                    u.quiet_context = silent && u.x48.len() >= 2 * u.bwe.latency_samples();
+                }
             }
-            None => self.out.extend_from_slice(&self.out16),
+            None => std::mem::swap(&mut self.out, &mut self.out16),
         }
         self.fx.set_params(c.fx_params());
         self.fx.process(&mut self.out);
+        let extra = self.resample_ms
+            + self.fx.latency_samples() as f32 * 1000.0 / self.out_rate as f32
+            + if self.denoising { self.denoise_latency_ms() } else { 0.0 };
+        self.stats.extra_latency_ms.store(extra);
         for s in &mut self.out {
             *s = (*s * gain).clamp(-1.0, 1.0);
         }

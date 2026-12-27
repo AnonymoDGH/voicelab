@@ -68,7 +68,13 @@
         {#if starting}
           Preparando el modelo…
         {:else if running}
-          Pulsa para detener
+          {#if stats?.sleeping}
+            En pausa por silencio
+          {:else if stats && stats.load > 1}
+            {settings.variant === "120ms" ? "Carga alta · revisa efectos" : "Carga alta · usa Calidad"}
+          {:else}
+            Pulsa para detener
+          {/if}
         {:else}
           Pulsa para empezar
         {/if}
@@ -98,11 +104,11 @@
     <div class="readouts mono">
       <div>
         <span class="label">Latencia</span>
-        <span class="value">{#if running && info}{Math.round(info.latency_ms)}<small> ms</small>{:else}—{/if}</span>
+        <span class="value">{#if running && info}{Math.round(info.latency_ms + (stats?.extra_latency_ms ?? 0))}<small> ms</small>{:else}—{/if}</span>
       </div>
       <div>
-        <span class="label">CPU</span>
-        <span class="value" class:warn={cpu !== null && cpu > 70} class:bad={cpu !== null && cpu > 95}>
+        <span class="label" title="Tiempo del bloque más lento en el último segundo, incluidos los efectos y el remuestreo">Carga</span>
+        <span class="value" class:warn={cpu !== null && cpu > 70} class:bad={cpu !== null && cpu > 95} title={`${stats?.late_blocks ?? 0} bloques fuera de plazo`}>
           {cpu ?? "—"}<small>{cpu !== null ? " %" : ""}</small>
         </span>
       </div>

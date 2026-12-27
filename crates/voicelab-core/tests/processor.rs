@@ -87,3 +87,85 @@ fn converts_at_device_rates_with_gate_bypass_and_mute() {
     let outs = run(&mut new(&controls), &input, 1);
     assert_eq!(rms(&outs[0]), 0.0);
 }
+
+/// During silence the expensive model clocks stop, but sinks and controls keep running.
+/// Compare the first voiced blocks with the same stream without the suspended interval.
+#[test]
+fn silence_preserves_wake_up_and_all_sink_clocks() {
+    use voicelab_core::engine::Bwe;
+    let Some(models) = models() else { return };
+    let voice = Voice::load(repo().join("voices/carlos.vlvoice")).unwrap();
+    let input = speech_48k();
+    for variant in [Variant::Quality, Variant::LowLatency, Variant::Ultra] {
+        let controls = Arc::new(Controls::default());
+        let stats = Arc::new(Stats::default());
+        let new = || {
+            let mut vc = StreamingVc::new(&models, variant, 1).unwrap();
+            vc.set_speaker(&voice.embedding).unwrap();
+            let bwe = variant.uses_bwe().then(|| Bwe::new(&models, 1).unwrap());
+            Processor::new(vc, bwe, 48000, &[48000, 44100], controls.clone(), stats.clone()).unwrap()
+        };
+        let mut p = new();
+        let n = p.block() * 3;
+        let silence = vec![0.0; n];
+        let mut out = [Vec::new(), Vec::new()];
+        let mut k = 0;
+        while !stats.snapshot().sleeping && k < 25 {
+            p.push(&silence, &mut out).unwrap();
+            k += 1;
+        }
+        assert!(stats.snapshot().sleeping);
+        for _ in 0..8 {
+            for o in &mut out {
+                o.clear();
+            }
+            p.push(&silence, &mut out).unwrap();
+            assert_eq!(out[0].len(), n);
+            assert_eq!(out[1].len(), n * 441 / 480);
+            assert!(out.iter().flatten().all(|v| v.abs() < 1e-6));
+        }
+        // The fixture begins with 560 ms of room tone. Start just before the
+        // first voiced onset so even the 80 ms mode has a real attack to compare.
+        let onset = 48 * 560;
+        let speech = &input[onset..onset + n * 5];
+        let wake = run(&mut p, speech, 2);
+        assert!(!stats.snapshot().sleeping);
+        assert!(rms(&wake[0]) > 0.001, "{variant:?}: no speech after waking");
+        drop(p);
+        let mut reference = new();
+        reference.push(&vec![0.0; n * (k - 1)], &mut out).unwrap();
+        let expected = run(&mut reference, speech, 2);
+        for (a, b) in wake.iter().zip(&expected) {
+            assert_eq!(a.len(), b.len());
+            let diff = a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
+            assert!(diff < 1e-5, "{variant:?}: wake-up difference {diff}");
+        }
+    }
+}
+
+#[test]
+fn disabled_gate_bypass_and_latency_follow_live_controls() {
+    let Some(models) = models() else { return };
+    let controls = Arc::new(Controls::default());
+    let stats = Arc::new(Stats::default());
+    let vc = StreamingVc::new(&models, Variant::LowLatency, 1).unwrap();
+    let mut p = Processor::new(vc, None, 48000, &[48000], controls.clone(), stats.clone()).unwrap();
+    let n = p.block() * 3;
+    let mut out = [Vec::new()];
+    let silence = vec![0.0; n * 14];
+    p.push(&silence, &mut out).unwrap();
+    assert!(stats.snapshot().sleeping);
+    let base = stats.snapshot().extra_latency_ms;
+    controls.gate_db.store(-100.);
+    p.push(&silence[..n], &mut out).unwrap();
+    assert!(!stats.snapshot().sleeping);
+    controls.denoise.store(true, Ordering::Relaxed);
+    controls.pitch.store(4.);
+    controls.enabled.store(false, Ordering::Relaxed);
+    p.push(&silence, &mut out).unwrap();
+    let s = stats.snapshot();
+    assert!(!s.sleeping);
+    assert!(s.extra_latency_ms > base + p.denoise_latency_ms());
+    assert_eq!(s.blocks, 29);
+    assert!(s.process_ms > 0. && s.process_ms_peak >= s.process_ms);
+}

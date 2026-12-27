@@ -74,6 +74,20 @@ pub struct LiveEngine {
     threads: Vec<JoinHandle<()>>,
 }
 
+struct StartingHost {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for StartingHost {
+    fn drop(&mut self) {
+        if let Some(host) = self.thread.take() {
+            self.stop.store(true, Ordering::Relaxed);
+            let _ = host.join();
+        }
+    }
+}
+
 struct HostReady {
     input_rate: u32,
     sink_rates: Vec<u32>,
@@ -87,8 +101,7 @@ struct HostReady {
 impl LiveEngine {
     pub fn start(models: &ModelDir, cfg: LiveConfig, voice: &[f32], controls: Arc<Controls>) -> Result<Self> {
         let variant = cfg.variant.unwrap_or(Variant::LowLatency);
-        // Ultra needs the parallelism: 4 flow steps plus the 48 kHz extension per block.
-        let threads = if variant.uses_bwe() { cfg.threads.max(2) } else { cfg.threads.max(1) };
+        let threads = cfg.threads.max(1);
         let mut vc = StreamingVc::new(models, variant, threads)?;
         vc.set_speaker(voice)?;
         let bwe = if variant.uses_bwe() { Some(Bwe::new(models, threads)?) } else { None };
@@ -110,21 +123,22 @@ impl LiveEngine {
                 (stop.clone(), stats.clone(), controls.clone(), last_error.clone());
             let (input, monitor) = (cfg.input.clone(), cfg.monitor.clone());
             std::thread::Builder::new().name("voicelab-audio-host".into()).spawn(move || {
-                let streams =
-                    match open_streams(input, output, monitor, (block, margin_ms), &controls, &stats, &last_error) {
-                        Ok((streams, ready)) => {
-                            let _ = ready_tx.send(Ok(ready));
-                            streams
+                let opened = open_streams(input, output, monitor, (block, margin_ms), &controls, &stats, &last_error)
+                    .and_then(|(streams, ready)| {
+                        for s in &streams {
+                            s.play().context("no se pudo iniciar el audio")?;
                         }
-                        Err(e) => {
-                            let _ = ready_tx.send(Err(e));
-                            return;
-                        }
-                    };
-                for s in &streams {
-                    if let Err(e) = s.play() {
-                        *last_error.lock().unwrap() = Some(format!("no se pudo iniciar el audio: {e}"));
+                        Ok((streams, ready))
+                    });
+                let (streams, ready) = match opened {
+                    Ok(pair) => pair,
+                    Err(e) => {
+                        let _ = ready_tx.send(Err(e));
+                        return;
                     }
+                };
+                if ready_tx.send(Ok(ready)).is_err() {
+                    return;
                 }
                 while !stop.load(Ordering::Relaxed) {
                     std::thread::sleep(Duration::from_millis(50));
@@ -134,6 +148,9 @@ impl LiveEngine {
         };
         let ready = ready_rx.recv().map_err(|_| anyhow!("el hilo de audio terminó inesperadamente"))??;
 
+        // If processor construction or spawning the worker fails, stop and join the
+        // host here instead of leaving it holding the audio devices until process exit.
+        let mut guard = StartingHost { stop: stop.clone(), thread: Some(host) };
         let processor = Processor::new(vc, bwe, ready.input_rate, &ready.sink_rates, controls.clone(), stats.clone())?;
         let post_latency_ms = processor.post_latency_ms();
         let (cmd_tx, cmd_rx) = mpsc::channel();
@@ -160,6 +177,7 @@ impl LiveEngine {
             block_ms: ms(block),
             latency_ms: ms(model_latency) + post_latency_ms + margin_ms as f32,
         };
+        let host = guard.thread.take().expect("host is held until startup succeeds");
         Ok(Self { info, controls, stats, commands: cmd_tx, stop, last_error, threads: vec![host, worker] })
     }
 
@@ -482,7 +500,13 @@ impl OutputState {
         let level = avail - used;
         self.floor = self.floor.min(level);
         self.window_left = self.window_left.saturating_sub(frames);
-        if self.window_left == 0 {
+        // Sleeping blocks complete almost instantly. Their excess is needed again
+        // when speech resumes, so never trim it down to the minimum cushion.
+        if self.stats.sleeping.load(Ordering::Relaxed) {
+            self.trim = 0;
+            self.floor = usize::MAX;
+            self.window_left = (self.rate * TRIM_WINDOW_S) as usize;
+        } else if self.window_left == 0 {
             // Never needed more than `cushion` of what was buffered: drop the rest when quiet.
             self.trim = self.floor.saturating_sub(self.cushion);
             self.floor = usize::MAX;
@@ -528,6 +552,19 @@ fn build_output(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_start_releases_the_host() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let thread = std::thread::spawn(move || {
+            while !flag.load(Ordering::Relaxed) {
+                std::thread::yield_now();
+            }
+        });
+        drop(StartingHost { stop: stop.clone(), thread: Some(thread) });
+        assert!(stop.load(Ordering::Relaxed));
+    }
 
     /// Simulates 10 minutes in 10 ms output-clock ticks. The input clock runs `drift` faster
     /// (positive) or slower (negative) than the output clock; the worker emits one 80 ms block

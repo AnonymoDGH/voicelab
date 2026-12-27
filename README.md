@@ -89,8 +89,8 @@ El asistente se abre la primera vez y cuando quieras desde **Ajustes → Configu
 3. **Tu micrófono.** Dos mediciones de unos segundos, silencio y voz. Solo se mide el nivel, no se
    guarda audio. Con ellas ajusta la ganancia, el umbral de la puerta de ruido y si hace falta
    reducir ruido.
-4. **Velocidad.** Prueba cada modo con los modelos reales en tu CPU y mide cuánto tarda el paso
-   más lento de cada bloque de audio. Recomienda el más realista (Ultra) o el más rápido que
+4. **Velocidad.** Prueba los modos compatibles con el presupuesto de hilos de tu CPU y mide el percentil 99,
+   el máximo y cuántos bloques tardaron más de lo disponible. Recomienda el más realista (Ultra) o el más rápido que
    aguante **con margen** (por debajo del 60 % del tiempo del bloque, para que el juego o la
    llamada sigan fluidos) y, si hace falta, cuántos hilos usar. Puedes elegir otro.
 5. **Listo.** Aplica todo y muestra consejos para tu PC: plan de energía del portátil, micrófono
@@ -145,6 +145,30 @@ sustituir a la ilustración de una voz incluida.
 Solo con tu voz o con permiso de la persona; lee [Uso responsable](#uso-responsable).
 
 ## Rendimiento
+
+### Para portátiles de dos núcleos
+
+Empieza con **Calidad, un hilo**. El asistente reserva un núcleo físico cuando puede
+y deja Ultra disponible en **Ajustes → Motor** si el presupuesto automático es de un hilo.
+En modo manual, los tres modos respetan el número de hilos elegido.
+
+- **Carga** indica la fracción del tiempo disponible que consumió el bloque más lento del
+  último segundo. Incluye la entrada, el modelo, la extensión de Ultra, los efectos y
+  las salidas. El contador de bloques fuera de plazo aparece al pasar el puntero sobre el
+  porcentaje. El búfer puede absorber un pico ocasional.
+- La latencia estimada incluye los retardos de remuestreo, reducción de ruido y tono.
+  El controlador y los dispositivos añaden sus propios búferes.
+- Después de un segundo por debajo del umbral, con la puerta cerrada, la IA descansa.
+  El micrófono sigue activo y el motor conserva el contexto para reanudar la conversión.
+  Si desactivas la puerta de ruido, la inferencia se mantiene activa.
+- Al convertir archivos, el motor completa el último bloque. Ultra reconstruye los
+  agudos en lotes de un segundo para limitar la memoria temporal. La cuantización
+  dinámica puede producir pequeñas diferencias frente a procesar todo el archivo de una vez.
+- La exportación compacta los grafos DiT en FP32 antes de validarlos. Puedes seleccionar
+  una carpeta de modelos completa con la variable de entorno `VOICELAB_MODELS`.
+  Los modelos de la versión 0.3.0 siguen siendo compatibles.
+
+### Referencia de la versión 0.3.0 original
 
 Medido con `voicelab bench` (1 hilo de CPU, Intel Xeon a 2.1 GHz, más lento por núcleo que un i5
 de escritorio actual):

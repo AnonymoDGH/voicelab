@@ -389,14 +389,15 @@
               {#if st}
                 <span class="gauge"><i class={st.verdict} style="width:{Math.min(100, st.load * 100)}%"></i></span>
                 <span class="mono mstat">Usa el {Math.round(st.load * 100)} % del tiempo · {st.threads} {st.threads === 1 ? "hilo" : "hilos"}</span>
+                <span class="mono mstat">Máx. {Math.round(st.max_ms)} ms · {st.late_blocks} fuera de plazo</span>
                 <span class="verdict {st.verdict}">{verdictText[st.verdict]}</span>
               {:else}
-                <span class="mono mstat">Tu procesador no da para este modo</span>
+                <span class="mono mstat">Sin prueba automática</span>
               {/if}
             </button>
           {/each}
         </div>
-        <p class="small text2">«Usa el X % del tiempo» es lo que tarda el paso más lento de cada fragmento de audio. Por debajo del 60 % queda hueco para el resto del PC.</p>
+        <p class="small text2">La prueba compara el tiempo de conversión (percentil 99) con la duración del bloque. Hasta el 60 % deja margen para otras aplicaciones. Con dos núcleos, Ultra queda como opción manual en Ajustes.</p>
       {/if}
     {:else if tips}
       <p class="lead">Todo aplicado. Estos consejos son para tu PC; los tienes siempre en Ajustes.</p>

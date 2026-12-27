@@ -403,23 +403,23 @@
     <div class="section">
       <div class="side">
         <span class="label">Modo</span>
-        <p>Rápido responde antes; Calidad pronuncia mejor y gasta la mitad de CPU; Ultra suena a 48 kHz, lo más realista, y pide un procesador más potente.</p>
+        <p>Rápido responde antes; Calidad deja más tiempo por bloque. Ultra añade agudos a 48 kHz y exige más CPU. En equipos de dos núcleos empieza con Calidad y un hilo.</p>
       </div>
       <div class="fields">
         <div class="modes">
           <button class="mode" class:on={s.variant === "40ms"} onclick={() => ((s.variant = "40ms"), save())} aria-pressed={s.variant === "40ms"}>
             <span class="mname">Rápido</span>
-            <span class="mono mstat">~225 ms · CPU ×2</span>
+            <span class="mono mstat">Bloques de 80 ms</span>
             <span class="mdesc">Para hablar en directo</span>
           </button>
           <button class="mode" class:on={s.variant === "120ms"} onclick={() => ((s.variant = "120ms"), save())} aria-pressed={s.variant === "120ms"}>
             <span class="mname">Calidad</span>
-            <span class="mono mstat">~305 ms · CPU ×1</span>
+            <span class="mono mstat">Bloques de 160 ms</span>
             <span class="mdesc">PCs justos, grabaciones</span>
           </button>
-          <button class="mode" class:on={s.variant === "ultra"} onclick={() => ((s.variant = "ultra"), (s.threads = Math.max(s.threads, 2)), save())} aria-pressed={s.variant === "ultra"}>
+          <button class="mode" class:on={s.variant === "ultra"} onclick={() => ((s.variant = "ultra"), save())} aria-pressed={s.variant === "ultra"}>
             <span class="mname">Ultra</span>
-            <span class="mono mstat">~375 ms · CPU ×3</span>
+            <span class="mono mstat">160 ms · 48 kHz</span>
             <span class="mdesc">48 kHz, lo más realista</span>
           </button>
         </div>

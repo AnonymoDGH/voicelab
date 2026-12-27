@@ -15,7 +15,6 @@ use rand_distr::{Distribution, StandardNormal};
 
 use super::models::{ModelDir, Variant, VariantSpec};
 use crate::dsp::fbank::{FRAME_LEN, FRAME_SHIFT, Fbank, N_MELS};
-use crate::dsp::interp_linear;
 use crate::dsp::istft::Istft;
 
 pub const SAMPLE_RATE: u32 = 16000;
@@ -71,16 +70,20 @@ pub struct StreamingVc {
 
     samples_cache: Vec<f32>,
     frame_cache: Vec<f32>,
-    enc_cache: Option<Vec<f32>>,
+    enc_cache: Vec<f32>,
     asr_offset: i64,
     att_cache: Vec<f32>,
     cnn_cache: Vec<f32>,
     kv: Vec<f32>,
     kv_valid: usize,
     vc_offset: i64,
-    noise_cache: Option<Vec<f32>>,
-    vocoder_cache: Option<Vec<f32>>,
-    last_wav: Option<Vec<f32>>,
+    noise_cache: Vec<f32>,
+    noise_input: Vec<f32>,
+    mel: Vec<f32>,
+    voc_in: Vec<f32>,
+    wav: Vec<f32>,
+    vocoder_cache: Vec<f32>,
+    last_wav: Vec<f32>,
     bn_buffer: Vec<f32>,
 }
 
@@ -110,16 +113,20 @@ impl StreamingVc {
             v_mem: Vec::new(),
             samples_cache: Vec::new(),
             frame_cache: Vec::new(),
-            enc_cache: None,
+            enc_cache: Vec::new(),
             asr_offset: 0,
-            att_cache: Vec::new(),
-            cnn_cache: Vec::new(),
-            kv: Vec::new(),
+            att_cache: vec![0.0; 6 * 4 * spec.asr_cache * 128],
+            cnn_cache: vec![0.0; 6 * 256 * 8],
+            kv: vec![0.0; spec.kv_shape.iter().product()],
             kv_valid: 0,
             vc_offset: 0,
-            noise_cache: None,
-            vocoder_cache: None,
-            last_wav: None,
+            noise_cache: Vec::new(),
+            noise_input: vec![0.0; (spec.chunk_size + spec.block_size) * N_MELS],
+            mel: Vec::new(),
+            voc_in: Vec::new(),
+            wav: Vec::new(),
+            vocoder_cache: Vec::new(),
+            last_wav: Vec::new(),
             bn_buffer: Vec::new(),
             spec,
         };
@@ -172,16 +179,16 @@ impl StreamingVc {
         let s = &self.spec;
         self.samples_cache.clear();
         self.frame_cache.clear();
-        self.enc_cache = None;
+        self.enc_cache.clear();
         self.asr_offset = s.asr_offset_init;
-        self.att_cache = vec![0.0; 6 * 4 * s.asr_cache * 128];
-        self.cnn_cache = vec![0.0; 6 * 256 * 8];
-        self.kv = vec![0.0; s.kv_shape.iter().product()];
+        self.att_cache.fill(0.0);
+        self.cnn_cache.fill(0.0);
+        self.kv.fill(0.0);
         self.kv_valid = 0;
         self.vc_offset = 0;
-        self.noise_cache = None;
-        self.vocoder_cache = None;
-        self.last_wav = None;
+        self.noise_cache.clear();
+        self.vocoder_cache.clear();
+        self.last_wav.clear();
         self.bn_buffer.clear();
     }
 
@@ -189,35 +196,38 @@ impl StreamingVc {
     /// Returns the converted audio produced so far (possibly empty).
     pub fn process(&mut self, samples: &[f32]) -> Result<Vec<f32>> {
         let mut out = Vec::new();
-        let Some(bn) = self.encode(samples)? else { return Ok(out) };
-        self.bn_buffer.extend_from_slice(&bn);
-        let window = self.spec.chunk_size + self.spec.block_size;
-        while self.bn_buffer.len() >= window * BN_DIM {
-            let cond = self.bn_buffer[..window * BN_DIM].to_vec();
-            self.bn_buffer.drain(..self.spec.chunk_size * BN_DIM);
-            let mel = self.vc_step(&cond)?;
-            out.extend(self.decode(&mel)?);
-        }
+        self.process_into(samples, &mut out)?;
         Ok(out)
     }
 
-    fn encode(&mut self, samples: &[f32]) -> Result<Option<Vec<f32>>> {
-        let mut padded = std::mem::take(&mut self.samples_cache);
-        padded.extend_from_slice(samples);
-        if padded.len() < FRAME_LEN {
-            self.samples_cache = padded;
-            return Ok(None);
+    /// Append to caller-owned storage. Keep overlap and scratch buffers across blocks.
+    pub fn process_into(&mut self, samples: &[f32], out: &mut Vec<f32>) -> Result<()> {
+        self.encode(samples)?;
+        let window = (self.spec.chunk_size + self.spec.block_size) * BN_DIM;
+        let mut used = 0;
+        while self.bn_buffer.len() - used >= window {
+            self.vc_step(used)?;
+            self.decode(out)?;
+            used += self.spec.chunk_size * BN_DIM;
         }
-        let mut fb = std::mem::take(&mut self.frame_cache);
-        let n = self.fbank.compute(&padded, &mut fb);
-        self.samples_cache = padded[FRAME_SHIFT * n..].to_vec();
+        self.bn_buffer.drain(..used);
+        Ok(())
+    }
+
+    fn encode(&mut self, samples: &[f32]) -> Result<()> {
+        self.samples_cache.extend_from_slice(samples);
+        if self.samples_cache.len() < FRAME_LEN {
+            return Ok(());
+        }
+        let fb = &mut self.frame_cache;
+        let n = self.fbank.compute(&self.samples_cache, fb);
+        self.samples_cache.drain(..FRAME_SHIFT * n);
 
         let s = &self.spec;
         if self.asr_offset >= OFFSET_WRAP {
             self.asr_offset = (s.asr_cache as i64).max(self.asr_offset - OFFSET_WRAP);
         }
         let frames = fb.len() / N_MELS;
-        let mut bn = Vec::new();
         let mut i = 0;
         while i + s.bn_window <= frames {
             let window = &fb[i * N_MELS..(i + s.bn_window) * N_MELS];
@@ -237,40 +247,43 @@ impl StreamingVc {
             if let Some(t) = &mut self.trace {
                 t.bn.extend_from_slice(new_bn);
             }
-            bn.extend_from_slice(new_bn);
+            // Each adjacent pair yields four align_corners samples. At stream start,
+            // replicate the first frame; retain just one left neighbour across calls.
+            for next in new_bn.as_chunks::<BN_DIM>().0 {
+                let prev = &mut self.enc_cache;
+                if prev.is_empty() {
+                    prev.extend_from_slice(next);
+                }
+                for step in 1..=UPSAMPLE_BN {
+                    let w = step as f32 / UPSAMPLE_BN as f32;
+                    if step == UPSAMPLE_BN {
+                        self.bn_buffer.extend_from_slice(next);
+                    } else {
+                        self.bn_buffer.extend(prev.iter().zip(next).map(|(&a, &b)| a * (1.0 - w) + b * w));
+                    }
+                }
+                prev.copy_from_slice(next);
+            }
             self.att_cache.copy_from_slice(out["att_cache_out"].try_extract_tensor::<f32>().map_err(run_err)?.1);
             self.cnn_cache.copy_from_slice(out["cnn_cache_out"].try_extract_tensor::<f32>().map_err(run_err)?.1);
             drop(out);
             self.asr_offset += s.asr_offset_step;
             i += s.bn_stride;
         }
-        self.frame_cache = fb[i * N_MELS..].to_vec();
-
-        if bn.is_empty() {
-            return Ok(None);
-        }
-        // Prepend the last frame of the previous call; at stream start replicate the first
-        // frame instead (MeanVC2 stretched the first block's frames over 160 ms instead).
-        let mut all = self.enc_cache.take().unwrap_or_else(|| bn[..BN_DIM].to_vec());
-        all.extend_from_slice(&bn);
-        let bn = all;
-        let len = bn.len() / BN_DIM;
-        self.enc_cache = Some(bn[(len - 1) * BN_DIM..].to_vec());
-        // align_corners interpolation to 4(len-1)+1 points == exact 4x upsampling of each
-        // BN interval, so the result does not depend on how input is split into blocks.
-        let up = interp_linear(&bn, BN_DIM, UPSAMPLE_BN * (len - 1) + 1);
-        Ok(Some(up[BN_DIM..].to_vec()))
+        fb.drain(..i * N_MELS);
+        Ok(())
     }
 
-    fn vc_step(&mut self, cond: &[f32]) -> Result<Vec<f32>> {
+    fn vc_step(&mut self, start: usize) -> Result<()> {
         let s = &self.spec;
         let window = s.chunk_size + s.block_size;
-        let mut x = vec![0.0f32; window * N_MELS];
-        (self.noise)(&mut x);
-        if let Some(cache) = &self.noise_cache {
-            x[..s.block_size * N_MELS].copy_from_slice(cache);
-        }
-        self.noise_cache = Some(x[(window - s.block_size) * N_MELS..].to_vec());
+        let cond = &self.bn_buffer[start..start + window * BN_DIM];
+        let x = &mut self.noise_input;
+        x.fill(0.0);
+        (self.noise)(x);
+        x[..self.noise_cache.len()].copy_from_slice(&self.noise_cache);
+        self.noise_cache.clear();
+        self.noise_cache.extend_from_slice(&x[s.chunk_size * N_MELS..]);
         if self.vc_offset >= OFFSET_WRAP {
             self.vc_offset = 0;
             self.kv.fill(0.0);
@@ -289,29 +302,31 @@ impl StreamingVc {
                 "kv_valid" => TensorRef::from_array_view(((), &valid[..])).map_err(run_err)?,
             ])
             .map_err(run_err)?;
-        let mel = out["mel"].try_extract_tensor::<f32>().map_err(run_err)?.1.to_vec();
+        let mel = out["mel"].try_extract_tensor::<f32>().map_err(run_err)?.1;
+        self.mel.clear();
+        self.mel.extend_from_slice(mel);
         self.kv.copy_from_slice(out["kv_out"].try_extract_tensor::<f32>().map_err(run_err)?.1);
         drop(out);
         self.kv_valid = (self.kv_valid + s.chunk_size).min(s.cache_frames);
         self.vc_offset += s.chunk_size as i64;
         if let Some(t) = &mut self.trace {
-            t.mel.extend_from_slice(&mel);
+            t.mel.extend_from_slice(&self.mel);
         }
-        Ok(mel) // [chunk, 80]
+        Ok(())
     }
 
-    fn decode(&mut self, mel: &[f32]) -> Result<Vec<f32>> {
-        let mut frames = self.vocoder_cache.take().unwrap_or_default();
-        frames.extend_from_slice(mel);
+    fn decode(&mut self, result: &mut Vec<f32>) -> Result<()> {
+        let frames = &mut self.vocoder_cache;
+        frames.extend_from_slice(&self.mel);
         let t = frames.len() / N_MELS;
-        self.vocoder_cache = Some(frames[(t - VOCODER_OVERLAP) * N_MELS..].to_vec());
-        // [T, 80] model range -> [1, 80, T] vocoder range
-        let mut voc_in = vec![0.0f32; N_MELS * t];
+        let voc_in = &mut self.voc_in;
+        voc_in.resize(N_MELS * t, 0.0);
         for f in 0..t {
             for m in 0..N_MELS {
                 voc_in[m * t + f] = (frames[f * N_MELS + m] + 1.0) * 0.5;
             }
         }
+        frames.drain(..(t - VOCODER_OVERLAP) * N_MELS);
         let out = self
             .vocos
             .run(
@@ -320,21 +335,18 @@ impl StreamingVc {
             .map_err(run_err)?;
         let real = out["real"].try_extract_tensor::<f32>().map_err(run_err)?.1;
         let imag = out["imag"].try_extract_tensor::<f32>().map_err(run_err)?.1;
-        let wav = self.istft.process(real, imag, t);
-        drop(out);
-
+        let wav = &mut self.wav;
+        self.istft.process_into(real, imag, t, wav);
         let n = wav.len();
-        let result = match &self.last_wav {
-            Some(last) => {
-                let mut r = Vec::with_capacity(n - UPSAMPLE);
-                r.extend((0..UPSAMPLE).map(|i| last[i] * self.ramp_down[i] + wav[i] * self.ramp_up[i]));
-                r.extend_from_slice(&wav[UPSAMPLE..n - UPSAMPLE]);
-                r
+        if !self.last_wav.is_empty() {
+            for (i, v) in wav[..UPSAMPLE].iter_mut().enumerate() {
+                *v = self.last_wav[i] * self.ramp_down[i] + *v * self.ramp_up[i];
             }
-            None => wav[..n - UPSAMPLE].to_vec(),
-        };
-        self.last_wav = Some(wav[n - UPSAMPLE..].to_vec());
-        Ok(result)
+        }
+        result.extend_from_slice(&wav[..n - UPSAMPLE]);
+        self.last_wav.clear();
+        self.last_wav.extend_from_slice(&wav[n - UPSAMPLE..]);
+        Ok(())
     }
 
     /// Convert a whole 16 kHz clip, fed in `BLOCK`-sized pieces like the live path.
@@ -342,8 +354,19 @@ impl StreamingVc {
         self.reset();
         let mut out = Vec::with_capacity(wav.len());
         for block in wav.chunks(BLOCK) {
-            out.extend(self.process(block).context("converting block")?);
+            self.process_into(block, &mut out).context("converting block")?;
         }
+        // Only files have an end-of-stream. Supply right context and overlap, then
+        // discard synthetic padding. Keep a finite bound even for invalid manifests.
+        let tail = self.algorithmic_latency_samples() + self.spec.chunk_size * UPSAMPLE;
+        for _ in 0..tail.div_ceil(BLOCK) {
+            if out.len() >= wav.len() {
+                break;
+            }
+            self.process_into(&[0.0; BLOCK], &mut out).context("flushing final block")?;
+        }
+        ensure!(out.len() >= wav.len(), "model produced too few samples while flushing");
+        out.truncate(wav.len());
         Ok(out)
     }
 }
